@@ -63,10 +63,11 @@ jobs:
 
       - name: Wine prefix
         run: |
-          wineboot -i 2>/dev/null || wine wineboot -i
-          # Ubuntu keeps wineserver out of PATH (/usr/lib/wine/)
-          ws=$(command -v wineserver || ls /usr/lib/wine/wineserver* 2>/dev/null | head -1)
-          "$ws" -w
+          wineboot -i
+          # Ubuntu keeps wineserver out of PATH; wait for the prefix to settle when found
+          ws=$(command -v wineserver || find /usr/lib /usr/lib64 -name 'wineserver*' -type f 2>/dev/null | head -1)
+          echo "wineserver: ${ws:-not found}"
+          if [ -n "$ws" ]; then "$ws" -w; fi
 
       - name: Build plugins
         run: tools/ci_linux.sh plugins
