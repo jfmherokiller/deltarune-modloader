@@ -62,7 +62,11 @@ jobs:
             --temp splat --output "$MSVC_SYSROOT"
 
       - name: Wine prefix
-        run: wineboot -i && wineserver -w
+        run: |
+          wineboot -i 2>/dev/null || wine wineboot -i
+          # Ubuntu keeps wineserver out of PATH (/usr/lib/wine/)
+          ws=$(command -v wineserver || ls /usr/lib/wine/wineserver* 2>/dev/null | head -1)
+          "$ws" -w
 
       - name: Build plugins
         run: tools/ci_linux.sh plugins

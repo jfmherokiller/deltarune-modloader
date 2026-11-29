@@ -11,6 +11,9 @@ on:
       - "**.md"
       - "docs/**"
       - "RE/**"
+      - ".github/workflows/linux-ci.yml"
+      - "tools/ci_linux.sh"
+      - "tools/ci/**"
   workflow_dispatch:
 
 permissions:
