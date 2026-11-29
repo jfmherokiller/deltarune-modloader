@@ -23,7 +23,8 @@ Open tasks are tracked in `docs/ROADMAP.md` (numbered); this file keeps the RE l
 - [x] `export_sprites.sh`, `utmt_cli.py` (native utmtcli or wine); gml_to_patches identical both ways.
 - [x] SpriteInspector draws interactable boxes (dark rooms, e.g. Ch4 egg room `room_dw_churchb_man`);
   user confirmed in-game.
-- [ ] Release CI still Windows-only; Linux build is local.
+- [x] Linux CI: `.github/workflows/linux-ci.yml` builds the plugins and runs the plugin and editor
+  native tests under wine (`docs/linux.md`, "CI"). The release build stays on Windows.
 
 ## Runtime editor (in progress)
 

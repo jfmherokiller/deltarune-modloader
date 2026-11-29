@@ -172,8 +172,12 @@ BepInEx sits on top of its runtime libraries.
 ## Loader / this repo
 
 7. ~~**[bug] S: misleading log on other games.**~~ Fixed with the thin proxy (see Done).
-8. **[test] S: CI.** Build the YYC plugins and run the editor's native tests under Wine in CI;
-   release CI is still Windows-only (`RE/TODO.md`).
+8. ~~**[test] S: CI.**~~ Done (2026-11-28): `.github/workflows/linux-ci.yml` (ubuntu-latest, push
+   and PRs to `main`) builds version.dll, YYToolkit and every plugin with clang-cl, runs the
+   modhost unit tests natively, load-tests every DLL under wine, then runs the editor's native test
+   executables under wine and the editor Node tests (84, 1 Windows-only skip) against them. Run
+   46224642428 passed at 8e38edb. Script and setup: `tools/ci_linux.sh`, `docs/linux.md` "CI".
+   The release build stays on Windows.
 9. **[feature] S: a release flavour without the DELTARUNE parts.** Loader, Aurie, YYToolkit and
    RunnerEditor only, installable into any GameMaker game.
 10. **[test] M: second YYC game, second runner version.** Every YYC result so far comes from one

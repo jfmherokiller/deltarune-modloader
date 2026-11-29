@@ -50,6 +50,25 @@ modloader/yyc_vm_probe/build.sh      # YYCVmProbe.dll, bytecode-on-YYC experimen
 
 `MSVC_SYSROOT` overrides the sysroot location. Exports and imports match the MSVC builds.
 
+## CI
+
+`.github/workflows/linux-ci.yml` runs on every push and pull request to `main` (ubuntu-latest).
+It calls `tools/ci_linux.sh`, which runs the same stages locally:
+
+```sh
+tools/ci_linux.sh                 # all stages
+tools/ci_linux.sh plugins         # version.dll, YYToolkit and every plugin, clang-cl
+tools/ci_linux.sh plugin-tests    # modhost unit tests (native) + DLL load/export tests under wine
+tools/ci_linux.sh editor-native   # editor/runtime native test executables under wine
+tools/ci_linux.sh editor-node     # editor Node tests against the wine-hosted fixtures
+```
+
+Needs `clang`, `lld`, `llvm`, `wine`, `node`, the YYToolkit submodule and an MSVC sysroot (see
+above); CI downloads the sysroot with xwin and caches it. The plugins are Windows-only, so they
+are cross-compiled and load-tested under wine by `tools/ci/dll_smoke.c`, which loads each DLL and
+checks its exports. Any failure, or any skipped Node test other than the Windows-only pipe
+discovery test, fails the job.
+
 ## Mod tools
 
 - `mods/tools/export_sprites.sh <chapter> <Mod> <sprite...>`: Linux version of `export_sprites.bat`.
