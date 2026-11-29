@@ -1,0 +1,77 @@
+name: linux-ci
+
+# Builds every plugin on ubuntu with clang-cl against an xwin MSVC sysroot, runs the plugin tests
+# (native unit tests, DLL load tests under wine) and the editor's native test suite under wine,
+# then the editor's Node tests against those wine-hosted fixtures. Same script as locally:
+# tools/ci_linux.sh (docs/linux.md, "CI").
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  XWIN_VERSION: "0.10.0"
+  MSVC_SYSROOT: /home/runner/xwin
+  WINEPREFIX: /home/runner/wineprefix
+  WINEDEBUG: -all
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: YYToolkit submodule
+        run: git submodule update --init --depth 1 external/YYToolkit || git submodule update --init external/YYToolkit
+
+      - name: Toolchain (clang-cl, lld, wine)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang lld llvm wine64 wine
+          clang-cl --version | head -1
+          wine --version
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Cache MSVC sysroot
+        id: sysroot
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.MSVC_SYSROOT }}
+          key: xwin-${{ env.XWIN_VERSION }}-msvc17-x86_64-v1
+
+      - name: MSVC sysroot (xwin, accepts the Microsoft license)
+        if: steps.sysroot.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL "https://github.com/Jake-Shadle/xwin/releases/download/$XWIN_VERSION/xwin-$XWIN_VERSION-x86_64-unknown-linux-musl.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xwin-$XWIN_VERSION-x86_64-unknown-linux-musl/xwin" --accept-license --log-level warn --http-retry 3 \
+            --temp splat --output "$MSVC_SYSROOT"
+
+      - name: Wine prefix
+        run: wineboot -i && wineserver -w
+
+      - name: Build plugins
+        run: tools/ci_linux.sh plugins
+
+      - name: Plugin tests
+        run: tools/ci_linux.sh plugin-tests
+
+      - name: Editor native tests (wine)
+        run: tools/ci_linux.sh editor-native
+
+      - name: Editor Node tests
+        run: tools/ci_linux.sh editor-node
