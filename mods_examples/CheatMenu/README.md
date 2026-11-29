@@ -34,7 +34,50 @@ Open F7 during a battle, then **Enemies...**:
 | Auto mercy | keeps every enemy at full mercy and Tired, so SPARE / Pacify always work (stays on after closing) |
 | All: can spare | full mercy + Tired for every enemy, once |
 | All: HP 1 | every enemy to 1 HP |
+| Win battle | Z spares every enemy and wins the battle (below); greyed out with the reason in the footer when not allowed |
 | per enemy: HP / Mercy / Tired | ←/→ ±10 (Shift ±100); Z toggles Tired |
+
+#### Win battle
+
+Z closes the menu, and on the next step every standing enemy gets its own SPARE event
+(`event_user(10)`, exactly what the SPARE command and `scr_spare` run), then `scr_wincombat()`
+runs as `obj_battlecontroller`, the way the game ends a turn with no enemies left. So the end state is
+a natural spare-everyone win:
+
+- per enemy: spare animation, `scr_recruit` (Ch2+), `scr_monsterdefeat`: its EXP/D$ go into the pot,
+  `flag[51+i] = 2` (spared), `flag[41]` +1 per enemy, `flag[50] = 2`; Ch5 also writes the
+  encounter flag named by `flag[54]`;
+- the controller's own win screen: tension bonus and gear modifiers on the D$ pot, `global.gold` /
+  `global.xp` paid, downed members revived at 1/8 HP, "You won!", then `scr_endcombat` back to
+  the overworld;
+- a multi-wave encounter (`flag[60]` set, Ch2+) starts its next wave, as a natural win of the
+  wave does.
+
+It is refused (row greyed, footer says why) outside the command menu, after the win screen started,
+and in scripted fights:
+
+- any enemy in `scr_drcheat_nospare` (table above): *"Scripted fight: <enemy> can't be spared"*;
+- any enemy or object in `scr_drcheat_nowin` (also written by `tools/gen_nospare.csx`): fights with
+  their own ending, i.e. code that sets `obj_battlecontroller.skipvictory` or calls `scr_wincombat`
+  itself. Skipping them would skip the story flags their ending sets.
+
+| Chapter | Own ending (refused) |
+|---|---|
+| 1 | Jevil, King; the Susie + Lancer fight (`obj_susieandlancer_event`) |
+| 2 | Berdly (1st fight), Spamton NEO, Sweet trio |
+| 3 | Tenna (board 4); Elnina + Lanino controllers (both fights), TV turn-off |
+| 4 | Hammer of Justice, Jackenstein, the ??? fight; Elnina + Lanino rematch, jack-o'-lantern, TV turn-off |
+| 5 | date, Yellow trial, Orange + Green, garden enemy rush, ball enemy, Nubert |
+
+Shadowguy and Guei also set `skipvictory`, but only in one optional ACT ending (Shadowguy only next
+to board-4 Tenna, which is refused anyway; Guei in the Gerson ending), so their normal fights stay
+allowed. They are hand-listed in `optionalEnd` in `gen_nospare.csx`.
+
+Verified in-game (2026-11-29, Proton, one normal encounter per chapter via the menu): Ch1 Ponman x2,
+Ch2 Swatchling x3, Ch3 Zapper x2, Ch4 Bibliox x2, Ch5 Floradinn x2. Each ended with "You won!",
+D$ paid equal to the pot, `flag[41]` +1 per enemy, `flag[50..53] = 2`, then the overworld with
+`interact = 0`, `fighting = 0`, no `obj_endbattle` left. Ch2 Sweet / K_K / Cap'n showed the
+refusal and the battle went on.
 
 Some enemies can't be spared in the real game, and forcing their spare state crashes or breaks
 the scripted fight (seen sparing Chapter 2's Queen). For those, the editor hides Mercy/Tired,
