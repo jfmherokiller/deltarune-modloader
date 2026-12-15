@@ -1,0 +1,20 @@
+link plan: 2 object(s)
+link: YYC runner, data.win image 00000098B0790060, string table slot 00007FF7302CF780 (exe+0x1b6f780), 15096 strings; GML runtime owned by this plugin, RunnerCompiler.dll
+link: show_debug_message hooked for "debug" checks
+link: in-process compiler ready: context YYC (690 ms)
+link: gmlrt_smoke.gml -> gml_GlobalScript_gmlrt_0, 284 bytes, 2 new strings, 0 script calls lowered, CCode 00000098B4C11D30 (compiled + linked in 22544 us)
+link: gmlrt_shared.gml -> gml_GlobalScript_gmlrt_1, 12 bytes, 0 new strings, 0 script calls lowered, CCode 00000098B4C11E10 (compiled + linked in 6014 us)
+link: 15096 runner strings, 2 appended; private bytes 382181376
+run: gmlrt_smoke.gml #1 -> string gmlrt smoke says 10
+run: gmlrt_shared.gml #1 -> number 42
+run: gmlrt_shared.gml #10 -> number 42
+  check PASS: result == 42 (got 42)
+mem: run 10, private bytes 385048576
+run: gmlrt_smoke.gml #100 -> string gmlrt smoke says 10
+  check PASS: result == gmlrt smoke says 10 (got gmlrt smoke says 10)
+  check PASS: global gmlrt_smoke_runs == 100 (got 100)
+  check PASS: self gmlrt_smoke_sum == 10 (got 10)
+  check PASS: global gmlrt_smoke_room_speed_ok == 1 (got 1)
+  check PASS: debug == gmlrt smoke says 10 (got gmlrt smoke says 10)
+mem: run 100, private bytes 385179648
+link: done, 2/2 objects linked, 3 CCode objects, 4 appended strings, private bytes 385048576 at run 10 -> 385179648 (131072), 0 failure(s)

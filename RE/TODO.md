@@ -5,7 +5,7 @@ Open tasks are tracked in `docs/ROADMAP.md` (numbered); this file keeps the RE l
 ## Own GML compiler (2026-11-06)
 
 - [x] `compiler/LooseModCompiler`: ImportLooseMod.csx built against the UndertaleModLib submodule (0.9.2.0); loader prefers it over the UTMT CLI. Byte-identical output; ~2x faster under Wine. See `compiler/README.md`.
-- [x] hostfxr in-process hosting (`compiler/RunnerCompiler/native/ClrHost.cpp`), verified via clrhost-test (Linux + Wine).
+- [x] hostfxr in-process hosting (`modloader/gml_runtime/source/ClrHost.cpp`), verified via clrhost-test (Linux + Wine).
 - [ ] Live-run the RunnerCompiler spike plugin (installed in mods/aurie), then `compiler/tools/compare_runtime_bytecode.py` to derive the load-time operand fixup.
 - [ ] IGameContext from the live runner; bytecode injection into CCode/VMBuffer. Design: `compiler/RUNTIME_COMPILER.md`.
 

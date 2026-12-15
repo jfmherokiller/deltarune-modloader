@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gmlrt::Runtime smoke fixtures (modloader/include/gml_runtime.hpp, ROADMAP 4/41).
+"""gmlrt smoke fixtures (modloader/include/gml_runtime.hpp, ROADMAP 4/41).
 
     python3 -m unittest discover -s compiler/tests -v
 
@@ -79,6 +79,35 @@ class RuntimeGmlTest(unittest.TestCase):
                 self.assertEqual(len(re.findall(r"check PASS", text)), 5)
                 self.assertNotIn("FAIL", text)
                 self.assertIn("0 failure(s)", text)
+
+    def test_shared_runtime(self):
+        # ROADMAP 46: RunnerCompiler and GmlRuntimeProbe (modloader/gml_runtime) in one game use one
+        # runtime: one owner, the other attached, one CLR, and the compile cache shared between them.
+        # On VM the probe loaded first, on YYC RunnerCompiler (the probe was renamed zz...).
+        for kind, game, owner in (("vm", "deltarune_launcher", "GmlRuntimeProbe.dll"),
+                                  ("yyc", "dwarf_eats_mountain", "RunnerCompiler.dll")):
+            texts = {}
+            for part in ("link", "probe"):
+                with open(os.path.join(FIXTURE, "logs", f"shared_{kind}_{game}.{part}.log")) as f:
+                    texts[part] = f.read()
+            link, probe = texts["link"], texts["probe"]
+            with self.subTest(kind=kind):
+                for text in (link, probe):
+                    self.assertNotIn("FAIL", text)
+                    self.assertIn("0 failure(s)", text)
+                self.assertIn(f"link: {kind.upper()} runner", link)
+                self.assertEqual(len(re.findall(r"check PASS", link)), 6)
+                self.assertIn("process modules: 1 coreclr.dll, 1 hostfxr.dll", probe)
+                self.assertIn(f"owner {owner}", probe)
+                if owner == "RunnerCompiler.dll":
+                    self.assertIn("GML runtime owned by this plugin", link)
+                    self.assertIn("gmlrt::Init: AURIE_SUCCESS, attached", probe)
+                    self.assertIn("compile cache hit: another plugin compiled it first", probe)
+                else:
+                    self.assertIn(f"GML runtime attached, owned by {owner}", link)
+                    self.assertIn("gmlrt::Init: AURIE_SUCCESS, created the runtime", probe)
+                    # the probe compiled gmlrt_shared.gml's text first: RunnerCompiler got its code
+                    self.assertRegex(link, r"gmlrt_shared\.gml -> gml_GlobalScript_gmlrt_0,")
 
 
 if __name__ == "__main__":

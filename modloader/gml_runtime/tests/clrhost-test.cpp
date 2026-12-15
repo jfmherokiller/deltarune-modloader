@@ -1,13 +1,13 @@
 // Host test: start the self-contained compiler runtime in this process and call its exports.
 // usage: clrhost-test <compiler dir> [data.win code_name gml_file [object]]
-#include "../native/ClrHost.hpp"
+#include "../source/ClrHost.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 #include <vector>
-using namespace RunnerCompiler;
+using namespace gmlrt;
 using PingFn = int (*)(unsigned char*, int);
 using CompileFn = int (*)(const char*, const char*, const char*, unsigned char*, int);
 
@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
     auto ms = [&] { return (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(); };
     printf("PING after %ld ms: %s\n", ms(), out.data());
     if (argc >= 5) {
-        // 5th argument "object": CompileObject (.gmlo text, what gmlrt::Runtime calls) instead of Compile.
+        // 5th argument "object": CompileObject (.gmlo text, what gmlrt calls) instead of Compile.
         const bool object = argc >= 6 && strcmp(argv[5], "object") == 0;
         auto compile = reinterpret_cast<CompileFn>(host.Function("LooseModCompiler.RuntimeExports, LooseModCompiler", object ? "CompileObject" : "Compile"));
         if (!compile) { fprintf(stderr, "FAIL: %s\n", host.Error().c_str()); return 1; }

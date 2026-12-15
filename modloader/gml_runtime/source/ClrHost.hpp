@@ -2,9 +2,10 @@
 // Minimal in-process .NET host (hostfxr) for a *self-contained* app directory: initializes the
 // runtime the app ships (no global .NET install needed) and resolves [UnmanagedCallersOnly]
 // methods in the app's own assemblies. Data-only: no YYToolkit dependency. Windows and Linux.
+// Used by GmlRuntime.cpp (the one CLR of a game process, see gml_runtime.hpp) and tests/clrhost-test.
 #include <string>
 
-namespace RunnerCompiler {
+namespace gmlrt {
 #ifdef _WIN32
 using PathString = std::wstring;
 #else

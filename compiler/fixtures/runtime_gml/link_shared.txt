@@ -1,0 +1,5 @@
+# ROADMAP 46: RunnerCompiler and GmlRuntimeProbe (modloader/gml_runtime) share one runtime. Copy this
+# plan as runnercompiler/link.txt with gmlrt_smoke.gml and gmlrt_shared.gml; the probe compiles
+# gmlrt_shared.gml's text too, so the plugin that compiles it second hits the shared cache.
+gmlrt_smoke.gml 100 result gmlrt smoke says 10 ; global gmlrt_smoke_runs 100 ; self gmlrt_smoke_sum 10 ; global gmlrt_smoke_room_speed_ok 1 ; debug gmlrt smoke says 10
+gmlrt_shared.gml 10 result 42

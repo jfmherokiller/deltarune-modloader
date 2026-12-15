@@ -17,7 +17,7 @@ SHA-256 `b1404d9a…154134`, Wine 11.23. Each claim is marked **verified** (run 
 | Embedded sounds at load time | data.win patch (sound moved to the default group) | patch the **audio group file** (`<group>.dat`) instead; moving the sound out of its group stops the game at load (verified) |
 | Streamed music | `audio_create_stream` path swap (LooseMods) | the same hook; `audio_create_stream` works on YYC (verified); path does not go through `ReadEntireFile` (RE/11) |
 | Fonts | data.win `FONT` + `TPAG` patch | same chunks are in the YYC data.win (static); untested on either |
-| New GML code | data.win `CODE` patch, or `gmlrt::Runtime` | only `gmlrt::Runtime` (`ExecuteCodeObject`); there is no `CODE` chunk to patch (verified earlier: `compiler/RUNTIME_COMPILER.md`) |
+| New GML code | data.win `CODE` patch, or `gmlrt` | only `gmlrt` (`ExecuteCodeObject`); there is no `CODE` chunk to patch (verified earlier: `compiler/RUNTIME_COMPILER.md`) |
 | Replace a script with loose GML | data.win `CODE` patch | needs a detour on the compiled script that runs linked bytecode (ROADMAP 42); `gm::Redirect` only targets compiled scripts today (static) |
 | Replace / extend an object event | data.win `CODE` patch | YYTK `EVENT_OBJECT_CALL` (events go through `Code_Execute` on YYC) + linked bytecode (static; not built) |
 
@@ -80,7 +80,7 @@ Fix options for ImportLooseMod on YYC/2024 games, in order of preference:
 
 ## 3. Assets at run time from a plugin (verified)
 
-Called from GML linked at run time on DEM (`gmlrt::Runtime` through RunnerCompiler link mode):
+Called from GML linked at run time on DEM (`gmlrt` through RunnerCompiler link mode):
 
 | Call | Result |
 |---|---|
@@ -121,9 +121,9 @@ style call (or a data.win patch) changes what existing code draws. Untested.
 
 ## 5. Loose GML (static + earlier verified runs)
 
-- **VM:** keep compiling loose GML into data.win (LooseModCompiler). `gmlrt::Runtime` also works.
+- **VM:** keep compiling loose GML into data.win (LooseModCompiler). `gmlrt` also works.
 - **YYC:** the runner has no bytecode to replace, so loose GML runs through
-  `ExecuteCodeObject` (`gmlrt::Runtime::CompileAndRun`, `modloader/include/gml_runtime.hpp`):
+  `ExecuteCodeObject` (`gmlrt::CompileAndRun`, `modloader/include/gml_runtime.hpp`):
   verified on DEM (smoke test, 1000 runs; this probe called sprite/audio/surface built-ins from
   linked code with no faults).
   - **New code / snippets:** works today.

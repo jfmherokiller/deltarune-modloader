@@ -25,7 +25,7 @@ static const char* HostfxrName = "libhostfxr.so";
 static const char Slash = '/';
 #endif
 
-namespace RunnerCompiler {
+namespace gmlrt {
 namespace {
 // hostfxr.h / coreclr_delegates.h (MIT, dotnet/runtime), reduced to what is used here.
 struct hostfxr_initialize_parameters { size_t size; const char_t* host_path; const char_t* dotnet_root; };

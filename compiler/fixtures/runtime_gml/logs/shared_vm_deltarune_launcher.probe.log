@@ -1,0 +1,10 @@
+[05:35:09.851 pid 396] [GmlRuntimeProbe] gmlrt::Init: AURIE_SUCCESS, created the runtime
+[05:35:10.405 pid 396] [GmlRuntimeProbe] runtime created by this plugin; compiler: context VM (546 ms)
+[05:35:10.405 pid 396] [GmlRuntimeProbe] stats before: VM runner, compiler state 2, 0 linked objects, 0 cached sources, strings 0 (runner 0), owner GmlRuntimeProbe.dll
+[05:35:10.528 pid 396] [GmlRuntimeProbe] shared snippet -> 42 (compiled here first)
+[05:35:10.532 pid 396] [GmlRuntimeProbe] run 1 -> probe 1 (PASS)
+[05:35:10.582 pid 396] [GmlRuntimeProbe] run 2 -> probe 2 (PASS)
+[05:35:10.582 pid 396] [GmlRuntimeProbe] run 3 -> probe 3 (PASS)
+[05:35:10.582 pid 396] [GmlRuntimeProbe] stats after: VM runner, compiler state 2, 3 linked objects, 3 cached sources, strings 1148 (runner 1144), owner GmlRuntimeProbe.dll
+[05:35:10.583 pid 396] [GmlRuntimeProbe] process modules: 1 coreclr.dll, 1 hostfxr.dll
+[05:35:10.583 pid 396] [GmlRuntimeProbe] probe done: 0 failure(s)

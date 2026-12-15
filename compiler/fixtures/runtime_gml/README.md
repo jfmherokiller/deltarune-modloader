@@ -1,6 +1,6 @@
-# Runtime GML smoke test (ROADMAP 4 and 41)
+# Runtime GML smoke test (ROADMAP 4, 41 and 46)
 
-One GML source, compiled, linked and run inside the game by `gmlrt::Runtime::CompileAndRun`
+One GML source, compiled, linked and run inside the game by `gmlrt::CompileAndRun`
 (`modloader/include/gml_runtime.hpp`) through RunnerCompiler link mode, on both runner kinds
 (2026-11-14). See `compiler/RUNTIME_COMPILER.md`, "Runtime GML API".
 
@@ -15,8 +15,10 @@ One GML source, compiled, linked and run inside the game by `gmlrt::Runtime::Com
 | `logs/vm_deltarune_launcher.log` | `link.log`, DELTARUNE launcher, Proton CachyOS 11 |
 | `logs/yyc_dwarf_eats_mountain.log` | `link.log`, Dwarf Eats Mountain, Wine 11.21 |
 | `logs/yyc_dwarf_eats_mountain_noop.log` | the control run on Dwarf Eats Mountain |
+| `gmlrt_shared.gml`, `link_shared.txt` | ROADMAP 46: the plan for RunnerCompiler next to GmlRuntimeProbe (`modloader/gml_runtime`), which compiles the same `return 6 * 7;` |
+| `logs/shared_{vm_deltarune_launcher,yyc_dwarf_eats_mountain}.{link,probe}.log` | the two plugins sharing one runtime (2026-12-15): RunnerCompiler's `link.log` and the probe's `gmlrt_probe.log` |
 
-The objects were written by `compiler/RunnerCompiler/build/clrhost-test <compiler dir> <data.win>
+The objects were written by `modloader/gml_runtime/build/clrhost-test <compiler dir> <data.win>
 gml_GlobalScript_gmlrt_0 gmlrt_smoke.gml object` (the same export the game calls; the code name is
 the one the game used). `compiler/tests/test_gml_runtime.py` checks them against the linked bytes
 and the logs.

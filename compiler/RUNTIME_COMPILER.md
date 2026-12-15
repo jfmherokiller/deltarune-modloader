@@ -6,7 +6,7 @@ and could later live in YYToolkit.
 
 ## Pieces
 
-1. **Hosting the compiler in the process** (done, verified). `RunnerCompiler/native/ClrHost.cpp`
+1. **Hosting the compiler in the process** (done, verified). `../modloader/gml_runtime/source/ClrHost.cpp`
    loads the `hostfxr` that ships with the self-contained `mods/tools/compiler` build and calls
    `[UnmanagedCallersOnly]` methods. It needs no global .NET install, and the same files serve
    the CLI. Pitfalls:
@@ -33,23 +33,29 @@ and could later live in YYToolkit.
    sections. Replacing an existing script's code (pointing `CCode->m_VmInstance` at a linked
    buffer) is not done yet (ROADMAP 42).
 4. **One entry point** (done on VM and YYC). `modloader/include/gml_runtime.hpp`,
-   `gmlrt::Runtime::CompileAndRun(source, self, result, err)`, ties 1–3 together. See "Runtime GML
+   `gmlrt::CompileAndRun(source, self, result, err)`, ties 1–3 together. See "Runtime GML
    API" below.
 
-## Runtime GML API (ROADMAP 4 and 41, final architecture)
+## Runtime GML API (ROADMAP 4, 41 and 46, final architecture)
 
 ```cpp
 #include <gml_runtime.hpp>              // modloader/include; pulls in gmlo_link.hpp
-// once, on a worker thread (CLR start ~100 ms): host the compiler shipped in mods/tools/compiler
-RunnerCompiler::ClrHost host;           // compiler/RunnerCompiler/native/ClrHost.{hpp,cpp}
-host.Start(compilerDir, L"LooseModCompiler");
-auto compile = (gmlrt::CompileObjectFn)host.Function(gmlrt::kCompilerType, gmlrt::kCompileObject);
-static gmlrt::Runtime rt(yytk, compile, dataWinPath);   // keep for the process lifetime
-std::string info; rt.Warm(info);        // optional, any thread: load the compile context early
-// game thread (a YYTK callback):
+// once (ModuleInitialize or later): attach to the process's runtime, or create it. The creator
+// starts the CLR (compiler in mods/tools/compiler) and loads the compile context on a worker thread.
+gmlrt::Init(module, yytk);
+// game thread (a YYTK callback), once gmlrt::CompilerState() == gmlrt::CompilerReady:
 RValue result; std::string err;
-if (!rt.CompileAndRun("global.n += 1; return x;", self, result, err)) log(err);
+if (!gmlrt::CompileAndRun("global.n += 1; return x;", self, result, err)) log(err);
 ```
+
+One runtime per game process (ROADMAP 46): the first plugin whose `gmlrt::Init` runs creates it
+and publishes it as the Aurie interface `GmlRuntime` (like `GmScriptHooks`); every later plugin
+attaches. The runtime owns what must exist once: the CLR (hostfxr cannot host a second one in a
+process), the `gmlo::Linker` with its link cache and the runner string table it appends to, and
+the compile cache. `gml_runtime.hpp` is the client (the interface `GmlRuntimeInterface` plus
+`gmlrt::` wrappers); the implementation is `modloader/gml_runtime/source/GmlRuntime.cpp` and
+`ClrHost.cpp`, compiled into every user so that whichever loads first can own it
+(`modloader/gml_runtime/README.md`).
 
 ```
 GML source ──CompileObject (managed, in-process)──> .gmlo text ──gmlo::Parse──> gmlo::Object
@@ -68,18 +74,29 @@ gmlo::Linker::Run ──YYTK ExecuteCodeObject──> the runner's Code_Execute 
 | compile | `RuntimeExports.CompileObject` (`compiler/LooseModCompiler/RuntimeExports.cs`), which compiles `compiler/GmlObjectCompiler/GmlObject.cs` into the shipped compiler; the `GmlObjectCompiler` CLI uses the same file | any (locked) | YYC data.win gets empty `CODE`/`VARI`/`FUNC` and script declarations (`PrepareContext`) |
 | link | `gmlo::Linker` (`modloader/include/gmlo_link.hpp`) | game | script-call lowering on YYC, chosen at run time by `IsYYCRunner`; every id is looked up live, so built-in indices that differ per runner version (`room_speed` 136 vs 139) need no table |
 | run | `gmlo::Linker::Run` | game | none: the `CCode`/`VMBuffer` layout is the same on both (sections below) |
-| API | `gmlrt::Runtime` (`modloader/include/gml_runtime.hpp`) | game (`Warm`: any) | none |
+| API | `gmlrt::` (`modloader/include/gml_runtime.hpp`), one shared runtime per process | game (`Init`, `CompileObject`, compiler state: any) | none |
 
-`Runtime` methods: `CompileAndRun(source, self, result, err[, other])`; `Compile(source, err)` →
-`gmlo::Linked*` (compile + link, cached by source text); `Run(linked, self, other, result, err)`;
-`Load(gmloText, err)` for prebuilt `.gmlo` files; `CompileObject` (compile only, any thread);
-`Warm(info)`; `IsYYC()`; `Ready(err)` (false on a YYToolkit without `ExecuteCodeObject`). A
-`null` `self` runs as the global instance. The first compile of a snippet takes 10–35 ms on the
-game thread; running it again only costs the run.
+Functions: `CompileAndRun(source, self, result, err[, other])`; `Compile(source, err[, name])` →
+`gmlo::Linked*` (compile + link, cached by source text and name); `Run(linked, self, other, result,
+err)`; `Load(gmloText, err)` for prebuilt `.gmlo` files; `CompileObject` (compile only, any
+thread); `CompilerState()`/`CompilerInfo()`; `ManagedFunction(type, method, err)` (another export
+of the hosted CLR); `GetStats()`; `OwnsRuntime()`; `IsYYC()`; `Ready(err)` (false on a YYToolkit
+without `ExecuteCodeObject`). A `null` `self` runs as the global instance. The first compile of a
+snippet takes 10–35 ms on the game thread; running it again only costs the run, also when another
+plugin compiled it.
+
+Shared-runtime test (ROADMAP 46, 2026-12-15): RunnerCompiler (link plan
+`compiler/fixtures/runtime_gml/link_shared.txt`) and the test plugin GmlRuntimeProbe
+(`modloader/gml_runtime/tests`) in one game. On the DELTARUNE launcher (VM, Proton) the probe
+loaded first and created the runtime; on Dwarf Eats Mountain (YYC, Wine 11.23) RunnerCompiler did
+(the probe renamed `zzGmlRuntimeProbe.dll`). Both times the other plugin attached, the process had
+one `coreclr.dll`/`hostfxr.dll`, all checks passed (RunnerCompiler 6/6, probe 0 failures), and
+`return 6 * 7;` compiled by one plugin was a compile-cache hit for the other. Logs:
+`compiler/fixtures/runtime_gml/logs/shared_*`, checked by `test_gml_runtime.py`.
 
 Smoke test (2026-11-14): `compiler/fixtures/runtime_gml/gmlrt_smoke.gml`, one source with no
 game-specific names, through RunnerCompiler link mode (a `.gml` entry in `link.txt` runs
-`Runtime::CompileAndRun` on every run):
+`gmlrt::CompileAndRun` on every run):
 
 | Runner | Game | Result |
 |---|---|---|
@@ -135,7 +152,7 @@ The plugin is read-only toward the game unless a link plan is installed. On load
   `capture.tsv`. The list head is a static RVA (`0x8C9EC8`, RE/10), so the walk only runs when the
   exe's TimeDateStamp is `0x685E7007`. Otherwise it logs "named capture skipped";
 - if `mods/aurie/runnercompiler/link.txt` exists, it runs the entries listed there through
-  `gmlrt::Runtime` and skips the dump: `.gmlo` objects are linked and run, `.gml` sources are
+  `gmlrt` and skips the dump: `.gmlo` objects are linked and run, `.gml` sources are
   compiled in the game and run with `CompileAndRun` ("Runtime GML API", "VM: running linked
   bytecode" below). Link mode works on VM and YYC runners.
 
@@ -393,7 +410,7 @@ Rules:
   call jumped into YYToolkit's data and crashed the game.
 - Snippets cannot declare functions yet (`GmlObjectCompiler` rejects child entries).
 
-Users: `gmlrt::Runtime` ("Runtime GML API"), `compiler/RunnerCompiler` link mode (VM and YYC) and
+Users: `gmlrt` ("Runtime GML API"), `compiler/RunnerCompiler` link mode (VM and YYC) and
 `modloader/yyc_vm_probe` (YYC).
 
 ## YYC: running linked bytecode (ROADMAP 4, YYC half)
@@ -610,15 +627,15 @@ calls `gml_Script_strlen`; the expected ids in the tests are the launcher's).
 - Function declarations, `static`, and anything else that creates child entries are rejected
   by `GmlObjectCompiler`.
 - ~~Compile-in-game is two steps.~~ `RuntimeExports.CompileObject` emits `.gmlo` in the game, and
-  `gmlrt::Runtime::CompileAndRun` does compile, link and run in one call ("Runtime GML API").
+  `gmlrt::CompileAndRun` does compile, link and run in one call ("Runtime GML API").
 - The memory figures are process-level; they show no growth per run, not a byte-exact
   accounting of the runner's heap.
 
 ## Generalizing
 
-Nothing in `ClrHost`, `RuntimeExports`, `gmlrt::Runtime`, `gmlo::Linker` or the dump code is
+Nothing in `ClrHost`, `RuntimeExports`, `gmlrt`, `gmlo::Linker` or the dump code is
 DELTARUNE-specific: the same plugin and plan ran on a VM and a YYC game. The DELTARUNE parts are
 ImportLooseMod's folder conventions and the CheatMenu/SpriteInspector mods. To embed this in
-YYToolkit, it would ship `ClrHost` plus a C API over `gmlrt::Runtime`
+YYToolkit, it would ship `ClrHost` plus a C API over `gmlrt`
 (`YYTK::RunGml(source, self, result)`), behind an optional dependency on the compiler folder. The
 next step in this repo is one shared `Runtime` per process as an Aurie interface (ROADMAP 46).

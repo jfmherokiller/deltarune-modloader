@@ -3,22 +3,22 @@
 //     have their in-memory VMBuffer copied to mods/aurie/runnercompiler/<name>.bin, so offline tools
 //     can diff them against the data.win bytes the game was served and learn the load-time operand
 //     fixup that injected bytecode must reproduce.
-//  2. In-process compiler: the .NET runtime shipped in mods/tools/compiler is hosted via hostfxr on
-//     a worker thread and LooseModCompiler.RuntimeExports.Compile compiles a test snippet.
+//  2. In-process compiler: the .NET runtime shipped in mods/tools/compiler, hosted once per process by
+//     the shared GML runtime (gml_runtime.hpp, ROADMAP 46), runs LooseModCompiler.RuntimeExports.Ping
+//     and .Compile on a test snippet.
 //  3. Named capture: if mods/aurie/runnercompiler/capture.txt lists code-name prefixes (one per line),
 //     the first EVENT_OBJECT_CALL walks the runner's global CCode list (all code entries, executed or
 //     not, already fixed up by the CODE-chunk loader) and copies the bytecode of every matching entry
 //     to runnercompiler/capture/<name>.bin + capture.tsv. Used for compiler/fixtures/runtime_bytecode.
 //  4. Link and run: if mods/aurie/runnercompiler/link.txt exists, the objects it lists are run through
-//     gmlrt::Runtime (modloader/include/gml_runtime.hpp), with checks; results in runnercompiler/link.log.
-//     A .gmlo entry (compiler/GmlObjectCompiler output) is linked and run; a .gml entry is GML source,
-//     compiled in-process (RuntimeExports.CompileObject) and run with Runtime::CompileAndRun on every
+//     the process's shared GML runtime (modloader/include/gml_runtime.hpp), with checks; results in
+//     runnercompiler/link.log. A .gmlo entry (compiler/GmlObjectCompiler output) is linked and run; a
+//     .gml entry is GML source, compiled in-process and run with gmlrt::CompileAndRun on every
 //     run. The same plugin and plan work on VM and YYC runners. In this mode experiment 1 is skipped.
 //     Needs a YYToolkit with ExecuteCodeObject (fork, 85ce5b9+).
 // Experiments 1-3 write nothing back into the game; experiment 4 executes the linked code.
 // Results: aurie.log and mods/aurie/runnercompiler/report.txt (link.log for experiment 4).
 #include <YYToolkit/YYTK_Shared.hpp>
-#include "ClrHost.hpp"
 #include <gml_runtime.hpp>
 #include <psapi.h>
 #include <algorithm>
@@ -40,7 +40,7 @@ using namespace YYTK;
 
 namespace {
 YYTKInterface* g_Yytk = nullptr;
-std::wstring g_OutDir, g_CompilerDir;
+std::wstring g_OutDir;
 constexpr size_t MaxDumps = 400, MaxBytes = 1 << 16;
 
 // GameMaker VM runner layout (RE/10_vm_and_scripts.md): VMBuffer { vtable; uint32 length @8;
@@ -132,7 +132,7 @@ void CaptureNamed() {
     g_CaptureDone.store(true);
 }
 
-// Experiment 4: link and run compiled GML through gmlrt::Runtime (modloader/include/gml_runtime.hpp;
+// Experiment 4: link and run compiled GML through the shared runtime (modloader/include/gml_runtime.hpp;
 // its linker gmlo_link.hpp is shared with YYCVmProbe). Plan file runnercompiler/link.txt, one
 // entry per line:  <file.gmlo | file.gml> <runs> [check ; check ...]
 // with checks  "result <v>", "global <name> <v>", "self <name> <v>"  (v: number or text) and
@@ -145,7 +145,7 @@ struct LinkJob {
     std::string file;
     int runs = 0, done = 0, failures = 0;
     std::vector<LinkCheck> checks;
-    bool source = false;   // .gml: compiled in the game by Runtime::CompileAndRun
+    bool source = false;   // .gml: compiled in the game by gmlrt::CompileAndRun
     std::string text;      // .gmlo text or GML source
     gmlo::Linked* linked = nullptr;
 };
@@ -154,11 +154,6 @@ bool g_LinkPlanned = false, g_LinkFinished = false;
 uint64_t g_LinkEvents = 0;
 size_t g_PrivateAtRun10 = 0;
 uint32_t g_RunnerStrings = 0;
-std::unique_ptr<gmlrt::Runtime> g_Runtime;   // game thread only
-// In-process compiler for .gml entries: set by Worker once the CLR is up and the context is loaded.
-std::atomic<gmlrt::CompileObjectFn> g_CompileObject{nullptr};
-std::atomic<int> g_CompilerState{0};   // 0 starting, 1 ready, -1 failed
-std::string DataWinPath();
 std::ofstream g_LinkLog;
 AurieModule* g_Module = nullptr;
 
@@ -273,22 +268,25 @@ void LinkStep(CInstance* self, CInstance* other, CCode* code) {
     if (!code || !code->m_Name || !CopyGuarded(code->m_Name, name, 11) || strncmp(name, "gml_Object_", 11) != 0) return;
     if (!g_LinkPlanned) {
         const bool needsCompiler = std::any_of(g_LinkJobs.begin(), g_LinkJobs.end(), [](auto& j) { return j.source; });
-        if (needsCompiler && g_CompilerState.load() == 0) return;   // the CLR is still starting
+        if (needsCompiler && gmlrt::CompilerState() == gmlrt::CompilerStarting) return;   // the CLR is still starting
         g_LinkPlanned = true;
-        g_Runtime = std::make_unique<gmlrt::Runtime>(g_Yytk, g_CompileObject.load(), DataWinPath());
-        if (std::string error; !g_Runtime->Ready(error)) {
+        if (std::string error; !gmlrt::Ready(error)) {
             LinkLog("link: " + error + "; nothing linked");
             g_LinkFinished = true;
             return;
         }
-        auto& strings = g_Runtime->Linker().Strings();
-        if (!strings.Discover()) LinkLog("link: string table not found (" + strings.error + "); string relocations will fail");
-        const uint32_t runnerStrings = strings.Count();
-        char info[256];
-        snprintf(info, sizeof info, "link: %s runner, data.win image %p, string table slot %p (exe+0x%llx), %u strings",
-                 g_Runtime->IsYYC() ? "YYC" : "VM", strings.Image(), static_cast<void*>(strings.TableSlot()),
-                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(strings.TableSlot()) - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))),
-                 runnerStrings);
+        const gmlrt::Stats stats = gmlrt::GetStats();
+        if (!stats.stringTableSlot) LinkLog("link: string table not found; string relocations will fail");
+        const uint32_t runnerStrings = stats.strings;
+        wchar_t owner[MAX_PATH]{};
+        GetModuleFileNameW(static_cast<HMODULE>(stats.ownerModule), owner, MAX_PATH);
+        const std::wstring ownerName = wcsrchr(owner, L'\\') ? wcsrchr(owner, L'\\') + 1 : owner;
+        char info[512];
+        snprintf(info, sizeof info, "link: %s runner, data.win image %p, string table slot %p (exe+0x%llx), %u strings; "
+                 "GML runtime %s %ls",
+                 stats.yyc ? "YYC" : "VM", stats.image, stats.stringTableSlot,
+                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(stats.stringTableSlot) - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))),
+                 runnerStrings, gmlrt::OwnsRuntime() ? "owned by this plugin," : "attached, owned by", ownerName.c_str());
         LinkLog(info);
         PVOID showDebug = nullptr;
         if (AurieSuccess(g_Yytk->GetNamedRoutinePointer("show_debug_message", &showDebug)) && showDebug &&
@@ -317,11 +315,12 @@ void LinkStep(CInstance* self, CInstance* other, CCode* code) {
             }
             LinkLog(selfTest);
         }
-        if (needsCompiler) LinkLog(std::string("link: in-process compiler ") + (g_CompileObject.load() ? "ready" : "FAILED (see report.txt)"));
+        if (needsCompiler) LinkLog(std::string("link: in-process compiler ") + (gmlrt::CompilerState() == gmlrt::CompilerReady ? "ready" : "FAILED") +
+                                   ": " + gmlrt::CompilerInfo());
         for (auto& job : g_LinkJobs) {
             std::string error;
             const auto t0 = std::chrono::steady_clock::now();
-            job.linked = job.source ? g_Runtime->Compile(job.text, error) : g_Runtime->Load(job.text, error);
+            job.linked = job.source ? gmlrt::Compile(job.text, error) : gmlrt::Load(job.text, error);
             const long long us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
             char line[512];
             if (job.linked)
@@ -338,7 +337,7 @@ void LinkStep(CInstance* self, CInstance* other, CCode* code) {
             }
         }
         g_RunnerStrings = runnerStrings;
-        LinkLog("link: " + std::to_string(runnerStrings) + " runner strings, " + std::to_string(strings.Count() - runnerStrings) +
+        LinkLog("link: " + std::to_string(runnerStrings) + " runner strings, " + std::to_string(gmlrt::GetStats().strings - runnerStrings) +
                 " appended; private bytes " + std::to_string(PrivateBytes()));
         return;
     }
@@ -351,11 +350,11 @@ void LinkStep(CInstance* self, CInstance* other, CCode* code) {
         RValue result;
         bool ok;
         if (job.source) {
-            if (g_Runtime->Compile(job.text, error) != job.linked) { ++job.failures; LinkLog("link: " + job.file + " recompile missed the cache"); }
-            ok = g_Runtime->CompileAndRun(job.text, self, result, error, other);
+            if (gmlrt::Compile(job.text, error) != job.linked) { ++job.failures; LinkLog("link: " + job.file + " recompile missed the cache"); }
+            ok = gmlrt::CompileAndRun(job.text, self, result, error, other);
         } else {
-            if (g_Runtime->Load(job.text, error) != job.linked) { ++job.failures; LinkLog("link: " + job.file + " relink missed the cache"); }
-            ok = g_Runtime->Run(job.linked, self, other, result, error);
+            if (gmlrt::Load(job.text, error) != job.linked) { ++job.failures; LinkLog("link: " + job.file + " relink missed the cache"); }
+            ok = gmlrt::Run(job.linked, self, other, result, error);
         }
         if (!ok) {
             ++job.failures;
@@ -381,7 +380,7 @@ void LinkStep(CInstance* self, CInstance* other, CCode* code) {
         for (auto& job : g_LinkJobs) { failures += job.failures + !job.linked; linked += job.linked != nullptr; }
         const size_t now = PrivateBytes();
         LinkLog("link: done, " + std::to_string(linked) + "/" + std::to_string(g_LinkJobs.size()) + " objects linked, " +
-                std::to_string(g_Runtime->Linker().LinkedCount()) + " CCode objects, " + std::to_string(g_Runtime->Linker().Strings().Count() - g_RunnerStrings) +
+                std::to_string(gmlrt::GetStats().linkedObjects) + " CCode objects, " + std::to_string(gmlrt::GetStats().strings - g_RunnerStrings) +
                 " appended strings, private bytes " + std::to_string(g_PrivateAtRun10) + " at run 10 -> " + std::to_string(now) +
                 " (" + std::to_string(static_cast<long long>(now) - static_cast<long long>(g_PrivateAtRun10)) + "), " +
                 std::to_string(failures) + " failure(s)");
@@ -409,19 +408,6 @@ std::wstring SafeFile(const std::string& name) {
     return w;
 }
 
-// data.win of this process: "-game <path>" on the command line, else data.win next to the exe.
-std::string DataWinPath() {
-    int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    std::wstring path;
-    for (int i = 1; argv && i + 1 < argc; ++i) if (_wcsicmp(argv[i], L"-game") == 0) path = argv[i + 1];
-    if (argv) LocalFree(argv);
-    if (path.empty()) path = L"data.win";
-    wchar_t full[MAX_PATH * 2]{};
-    GetFullPathNameW(path.c_str(), MAX_PATH * 2, full, nullptr);
-    return Narrow(full);
-}
-
 void Worker() {
     std::ofstream report(g_OutDir + L"\\report.txt", std::ios::app);
     std::mutex logLock;
@@ -430,7 +416,7 @@ void Worker() {
         report << line << "\n"; report.flush();
         DbgPrintEx(LOG_SEVERITY_INFO, "[RunnerCompiler] %s", line.substr(0, 400).c_str());
     };
-    log("==== spike start, data.win " + DataWinPath());
+    log("==== spike start, data.win " + gmlrt::DataWin());
     // Experiment 3: written as soon as the game thread has walked the CCode list.
     std::thread capture([&log] {
         if (g_Prefixes.empty()) return;
@@ -453,40 +439,32 @@ void Worker() {
         }
         log(status + " -> " + Narrow(dir));
     });
-    // Experiment 2 first: it is independent of the game thread.
+    // Experiment 2 first: it is independent of the game thread. The CLR belongs to the process's
+    // shared GML runtime (started by gmlrt::Init, or by whichever plugin created the runtime).
     auto t0 = std::chrono::steady_clock::now();
     auto ms = [&] { return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()); };
-    RunnerCompiler::ClrHost host;
     const bool linkMode = !g_LinkJobs.empty();
-    if (!host.Start(g_CompilerDir, L"LooseModCompiler")) { log("CLR start FAILED: " + host.Error()); g_CompilerState.store(-1); }
-    else if (linkMode) {
-        // Link mode: publish CompileObject for gmlrt::Runtime once the compile context is loaded.
-        auto fn = reinterpret_cast<gmlrt::CompileObjectFn>(host.Function(gmlrt::kCompilerType, gmlrt::kCompileObject));
-        if (!fn) { log("CompileObject lookup FAILED: " + host.Error()); g_CompilerState.store(-1); }
-        else {
-            std::string info;
-            const bool ok = gmlrt::Runtime(nullptr, fn, DataWinPath()).Warm(info);
-            log("CLR up, compile context loaded after " + ms() + " ms: " + info);
-            if (ok) g_CompileObject.store(fn);
-            g_CompilerState.store(ok ? 1 : -1);
-        }
-    } else {
+    while (gmlrt::CompilerState() == gmlrt::CompilerStarting) Sleep(20);
+    log(std::string("GML runtime ") + (gmlrt::OwnsRuntime() ? "created by this plugin" : "attached (another plugin created it)") +
+        ", compiler " + (gmlrt::CompilerState() == gmlrt::CompilerReady ? "up" : "FAILED") + " after " + ms() + " ms: " + gmlrt::CompilerInfo());
+    if (!linkMode && gmlrt::CompilerState() == gmlrt::CompilerReady) {
         using PingFn = int (*)(char*, int);
         using CompileFn = int (*)(const char*, const char*, const char*, char*, int);
         std::vector<char> out(1 << 16);
-        if (auto ping = reinterpret_cast<PingFn>(host.Function("LooseModCompiler.RuntimeExports, LooseModCompiler", "Ping"))) {
+        std::string error;
+        if (auto ping = reinterpret_cast<PingFn>(gmlrt::ManagedFunction(gmlrt::kCompilerType, "Ping", error))) {
             ping(out.data(), int(out.size()));
-            log("CLR up after " + ms() + " ms: " + out.data());
-        } else log("Ping lookup FAILED: " + host.Error());
-        if (auto compile = reinterpret_cast<CompileFn>(host.Function("LooseModCompiler.RuntimeExports, LooseModCompiler", "Compile"))) {
+            log(std::string("CLR ping: ") + out.data());
+        } else log("Ping lookup FAILED: " + error);
+        if (auto compile = reinterpret_cast<CompileFn>(gmlrt::ManagedFunction(gmlrt::kCompilerType, "Compile", error))) {
             const char* gml = "if (keyboard_check_pressed(vk_f10))\n    show_debug_message(\"compiled in-process: \" + room_get_name(room));\n";
             for (int round = 0; round < 2; ++round) {
                 t0 = std::chrono::steady_clock::now();
-                int rc = compile(DataWinPath().c_str(), "gml_Object_obj_time_Step_1", gml, out.data(), int(out.size()));
+                int rc = compile(gmlrt::DataWin().c_str(), "gml_Object_obj_time_Step_1", gml, out.data(), int(out.size()));
                 log("compile round " + std::to_string(round) + " rc=" + std::to_string(rc) + " in " + ms() + " ms: " +
                     std::string(out.data()).substr(0, std::string(out.data()).find('\n')));
             }
-        } else log("Compile lookup FAILED: " + host.Error());
+        } else log("Compile lookup FAILED: " + error);
     }
     // Experiment 1: flush captured bytecode until the cap is reached (or 60 s pass).
     if (!g_LinkJobs.empty()) { g_Done.store(true); capture.join(); log("link mode: bytecode dump skipped"); return; }
@@ -518,10 +496,10 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
     g_Yytk = GetInterface();
     if (!g_Yytk) return AURIE_MODULE_DEPENDENCY_NOT_RESOLVED;
     g_Module = Module;
-    // mods/aurie/RunnerCompiler.dll -> mods/aurie/runnercompiler/, mods/tools/compiler/
+    // mods/aurie/RunnerCompiler.dll -> mods/aurie/runnercompiler/; the compiler is in mods/tools/compiler
+    // (gmlrt's default).
     const auto aurieDir = ModulePath.parent_path();
     g_OutDir = (aurieDir / L"runnercompiler").wstring();
-    g_CompilerDir = (aurieDir.parent_path() / L"tools" / L"compiler").wstring();
     CreateDirectoryW(g_OutDir.c_str(), nullptr);
     if (std::string text; ReadWholeFile(g_OutDir + L"\\capture.txt", text)) {
         std::istringstream prefixes(text);
@@ -536,6 +514,8 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
         LinkLog("link plan: " + std::to_string(g_LinkJobs.size()) + " object(s)");
         if (!g_LinkJobs.empty()) g_Done.store(true);   // no bytecode dump in link mode
     }
+    // One GML runtime (CLR, linker, string table) per process: create it or attach to another plugin's.
+    if (const auto st = gmlrt::Init(Module, g_Yytk); !AurieSuccess(st)) return st;
     const auto status = g_Yytk->CreateCallback(Module, EVENT_OBJECT_CALL, CodeCallback, 0);
     if (!AurieSuccess(status)) return status;
     std::thread(Worker).detach();

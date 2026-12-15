@@ -1,0 +1,21 @@
+link plan: 2 object(s)
+link: VM runner, data.win image 0000000003380060, string table slot 00000001406A9E20 (exe+0x6a9e20), 1146 strings; GML runtime attached, owned by GmlRuntimeProbe.dll
+link: show_debug_message hooked for "debug" checks
+link: resolver self-test (launcher fixture ids): room_speed=136 x=0 i=100049 method=162 abs=200 @@NewGMLArray@@=2253 gml_Script_strlen=100081
+link: in-process compiler ready: context VM (546 ms)
+link: gmlrt_smoke.gml -> gml_GlobalScript_gmlrt_2, 284 bytes, 2 new strings, 0 script calls lowered, CCode 000000000132E110 (compiled + linked in 2009 us)
+link: gmlrt_shared.gml -> gml_GlobalScript_gmlrt_0, 12 bytes, 0 new strings, 0 script calls lowered, CCode 000000000132DF50 (compiled + linked in 2 us)
+link: 1146 runner strings, 2 appended; private bytes 134909952
+run: gmlrt_smoke.gml #1 -> string gmlrt smoke says 10
+run: gmlrt_shared.gml #1 -> number 42
+run: gmlrt_shared.gml #10 -> number 42
+  check PASS: result == 42 (got 42)
+mem: run 10, private bytes 134909952
+run: gmlrt_smoke.gml #100 -> string gmlrt smoke says 10
+  check PASS: result == gmlrt smoke says 10 (got gmlrt smoke says 10)
+  check PASS: global gmlrt_smoke_runs == 100 (got 100)
+  check PASS: self gmlrt_smoke_sum == 10 (got 10)
+  check PASS: global gmlrt_smoke_room_speed_ok == 1 (got 1)
+  check PASS: debug == gmlrt smoke says 10 (got gmlrt smoke says 10)
+mem: run 100, private bytes 134918144
+link: done, 2/2 objects linked, 3 CCode objects, 2 appended strings, private bytes 134909952 at run 10 -> 134918144 (8192), 0 failure(s)

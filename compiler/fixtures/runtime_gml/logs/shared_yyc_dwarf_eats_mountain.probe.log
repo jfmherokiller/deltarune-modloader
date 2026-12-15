@@ -1,0 +1,10 @@
+[05:50:03.531 pid 32] [GmlRuntimeProbe] gmlrt::Init: AURIE_SUCCESS, attached
+[05:50:04.301 pid 32] [GmlRuntimeProbe] runtime attached (another plugin created it); compiler: context YYC (690 ms)
+[05:50:04.301 pid 32] [GmlRuntimeProbe] stats before: YYC runner, compiler state 2, 2 linked objects, 2 cached sources, strings 15098 (runner 15096), owner RunnerCompiler.dll
+[05:50:04.301 pid 32] [GmlRuntimeProbe] shared snippet -> 42 (compile cache hit: another plugin compiled it first)
+[05:50:04.307 pid 32] [GmlRuntimeProbe] run 1 -> probe 1 (PASS)
+[05:50:04.307 pid 32] [GmlRuntimeProbe] run 2 -> probe 2 (PASS)
+[05:50:04.307 pid 32] [GmlRuntimeProbe] run 3 -> probe 3 (PASS)
+[05:50:04.307 pid 32] [GmlRuntimeProbe] stats after: YYC runner, compiler state 2, 3 linked objects, 3 cached sources, strings 15100 (runner 15096), owner RunnerCompiler.dll
+[05:50:04.308 pid 32] [GmlRuntimeProbe] process modules: 1 coreclr.dll, 1 hostfxr.dll
+[05:50:04.308 pid 32] [GmlRuntimeProbe] probe done: 0 failure(s)

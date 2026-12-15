@@ -339,6 +339,9 @@ v5 DLL (v5 "breaks all v4 mods"); they were deleted.
   to `mods\modhost.log`. See `modhost/README.md`.
 * `yyc_interop/include/script_hooks.hpp` - observe or redirect GML scripts by name. One API
   covers both runner types (see `yyc_interop/README.md`).
+* `include/gml_runtime.hpp` - compile and run GML source in the live game (VM and YYC) through
+  one runtime per process that every plugin shares: one CLR, one link cache (see
+  `gml_runtime/README.md`).
 
 ## Safety
 

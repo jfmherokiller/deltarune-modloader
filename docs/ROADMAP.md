@@ -22,7 +22,7 @@ Labels used below:
 | script registry + hooks by name | Harmony + interop | `modloader/yyc_interop` (`script_hooks.hpp`) | observe/redirect by name on VM and YYC, verified on both; full detours on YYC only |
 | plugin host: config, logging, load order, dependencies | BepInEx chainloader | `modloader/modhost` (ModHost) | manifests, runner/game filters, dependencies, config path, shared log; verified on VM and YYC |
 | tool bridge (pipe/TCP relay) | (UnityExplorer, debuggers) | `editor/runtime` (RunnerEditor) | read-only telemetry and inspector; verified on VM and YYC |
-| loose GML at runtime | (ScriptEngine) | `compiler/` + `ExecuteCodeObject` | compiled snippets are linked and run on both runners (`gmlo_link.hpp`); one entry point and script replacement missing |
+| loose GML at runtime | (ScriptEngine) | `compiler/` + `ExecuteCodeObject` | compiled snippets are linked and run on both runners (`gmlo_link.hpp`) through one shared runtime per process (`gml_runtime.hpp`, Aurie interface `GmlRuntime`); script replacement missing |
 
 What belongs upstream: only generic, runner-agnostic primitives (execute code, runner type, script
 lookup/hook API) are offered to YYToolkit as PRs. The plugin host and tool bridge stay here, the way
@@ -79,7 +79,7 @@ BepInEx sits on top of its runtime libraries.
 
 ## Done (2026-11-14)
 
-- **Runtime GML on VM and YYC (tasks 4 and 41).** One API, `gmlrt::Runtime::CompileAndRun(source,
+- **Runtime GML on VM and YYC (tasks 4 and 41).** One API, `gmlrt::CompileAndRun(source,
   self, result, err)` in `modloader/include/gml_runtime.hpp`, compiles GML in the game
   (`RuntimeExports.CompileObject`, the same Underanalyzer code as `GmlObjectCompiler`), links it
   against the live runner with the shared `gmlo::Linker` (`gmlo_link.hpp`; it detects YYC and
@@ -216,7 +216,7 @@ BepInEx sits on top of its runtime libraries.
    - a per-plugin log file option;
    - listing loaded plugins over the RunnerEditor pipe.
 4. ~~**[feature] L: runtime linking of compiled GML.**~~ Done (see Done 2026-11-14):
-   `gmlrt::Runtime` (`modloader/include/gml_runtime.hpp`) compiles, links and runs GML source on
+   `gmlrt` (`modloader/include/gml_runtime.hpp`) compiles, links and runs GML source on
    VM and YYC runners. Design, per-runner details and limits: `compiler/RUNTIME_COMPILER.md`
    ("Runtime GML API", "YYC: running linked bytecode", "VM: running linked bytecode").
    Follow-ups: 42–46.
@@ -416,10 +416,16 @@ locations and code-entry evidence for each one.
     script and function names), then no data.win is needed at all (RUNTIME_COMPILER.md piece 2).
 45. **[test] S: YYC script values.** Only `call.i` of a script is lowered. A script used as a value
     (`push.i` of its id, `method()`, `callv`) is linked unchanged and untested on YYC.
-46. **[feature] S: a GmlRuntime plugin with a public interface.** Today the API is a header used by
-    one plugin (RunnerCompiler). Publish one `gmlrt::Runtime` per process as an Aurie interface
-    (like `GmScriptHooks`), so mods and the editor (task 16) share the CLR, the cache and the
-    string table instead of each hosting their own.
+46. ~~**[feature] S: a GmlRuntime plugin with a public interface.**~~ Done (2026-12-15): one
+    runtime per process, published as the Aurie interface `GmlRuntime` (first `gmlrt::Init` wins,
+    later plugins attach, as with `GmScriptHooks`). It owns the CLR, the linker with its link cache
+    and string table, and the compile cache; `modloader/include/gml_runtime.hpp` is the client, the
+    implementation `modloader/gml_runtime/source` (moved from RunnerCompiler, which now attaches
+    like any user). Verified with RunnerCompiler plus the test plugin GmlRuntimeProbe on the
+    DELTARUNE launcher (VM, Proton; the probe owned it) and Dwarf Eats Mountain (YYC, Wine;
+    RunnerCompiler owned it): one `coreclr.dll`, all checks passed, a snippet compiled by one
+    plugin was a cache hit for the other (`compiler/RUNTIME_COMPILER.md` "Runtime GML API").
+    The editor's RuntimeBridge attaches with the "Apply live" work (task 16).
 47. **[feature] M: per-mod config and data folders, BepInEx-style.** The DialogueBacklog transcript
     is written to the game's save folder, which under Proton is deep inside the Wine prefix; the owner
     found that the one real problem (2026-11-14). Generalise it so any mod gets local storage:
