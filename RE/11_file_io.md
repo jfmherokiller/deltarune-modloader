@@ -11,7 +11,9 @@ without fixed RVAs. Two runners were compared:
 
 All addresses below are **RVAs** (add 0x140000000 for IDA). Resolver:
 `tools/file_io_sigs.py <exe> [--json]` (stdlib only), which finds everything below on both
-exes with no hardcoded addresses.
+exes with no hardcoded addresses. The in-game resolver is
+`modloader/include/runner_file_io.hpp` (LooseMods). The tool reads its signatures and anchor
+strings from that header, so both use the same rules ("Runtime resolver" below).
 
 Method: IDA 9.1 headless (`idat -A -S<script>`) on scratch copies of both `.i64`
 databases, Hex-Rays dumps of each function, plus a pefile/capstone sweep of `.pdata`,
@@ -37,6 +39,8 @@ ReadEntireFile(path_utf8, u32* out_size) -> GmAlloc'd, NUL-terminated buffer | N
 | FOpen (`LoadSaveFOpen.cpp`) | 0x1008bf0 | 0x8e150 |
 | RunnerLoadGame (data.win) | 0xf1eff0 | 0xb9230 |
 | exists-in-sandbox / exists-in-bundle | 0x100ab10 / 0x1009570 | 0x91e20 / 0x90270 |
+| FileExists(absolute path), called by both exists checks | 0x100adc0 | 0x920d0 |
+| CCode list head (`.data`) | 0x1b643c0 | 0x8c9ec8 |
 
 ### Per-feature paths
 
@@ -60,7 +64,9 @@ Caveats that affect hooks:
 - **Existence checks bypass ReadEntireFile.** `buffer_load`, `sprite_add`,
   `audio_create_stream` and `file_bin_open` first call exists-in-sandbox / exists-in-bundle
   and return early on a miss. An override can therefore only replace a file that already
-  exists in the game, unless those two checks are hooked too.
+  exists in the game, unless those two checks are hooked too. Both checks convert the path and
+  then call one shared `FileExists(absolute path)`, and LooseMods hooks that function (see
+  "Runtime resolver").
 - `file_text_open_read` / `file_bin_open` read the whole file through ReadEntireFile into a
   `Buffer_Standard`; writes don't go through it.
 - `.pdata` splits large functions into chained chunks (e.g. `file_text_open_read` DEM
@@ -203,8 +209,9 @@ Derived (no RVAs needed once RER is known):
 
 - **GmAlloc** = target of the first `E8` after RER's `lea rdx, <LoadSave.cpp>`. Its prologue
   differs between runners (DEM `48 89 5C 24 10 57 48 81 EC 70 04…`, DR `40 53 56 57 48 81 EC
-  70 04…`), so the current LooseMods `SIG_GM_ALLOC` check at the fixed RVA would fail on DEM.
-- **Wrappers** = RER callers whose first 0x3D bytes match `SIG_WRAPPER` (in the tool) and whose
+  70 04…`), so LooseMods' old `SIG_GM_ALLOC` check at a fixed RVA would have failed on DEM.
+- **Wrappers** = RER callers whose first 0x3D bytes match `kSigReadWrapper` (in
+  `runner_file_io.hpp`) and whose
   `E8` at +0x38 targets RER. Classify by converter: the one referencing
   `"Error! not allowing file operation with filename '%s'.\n"` is the sandbox mapper.
 - **RunnerLoadGame** = only function referencing the exact string `"not in bundle"`.
@@ -213,7 +220,7 @@ Derived (no RVAs needed once RER is known):
   from the registration pairs `lea rdx, fn … lea rcx, "name"`. At run time,
   YYTK `GetNamedRoutinePointer` is simpler and is what LooseMods already uses.
 
-Rejected: the 16-byte prologue LooseMods checks at RVA 0x92C40
+Rejected: the 16-byte prologue LooseMods used to check at RVA 0x92C40
 (`40 55 48 83 EC 40 48 8D 6C 24 30 48 89 5D 20 48`) is shared by 11 functions in DEM and 14 in
 DELTARUNE. It works as a sanity check at a known address, not as a search signature.
 
@@ -227,6 +234,9 @@ GmAlloc                  0xefc530 (line 330)         0x38f430 (line 339)
 wrappers.bundle          0x100a7c0 / conv 0x100ae90  0x91a40 / conv 0x921b0
 wrappers.sandbox         0x100a970 / conv 0x100b260  0x91bd0 / conv 0x92580
 RunnerLoadGame           0xf1eff0 (calls wrappers)   0xb9230 (calls wrappers)
+ExistsBundle / Sandbox   0x1009570 / 0x100ab10       0x90270 / 0x91e20
+FileExists               0x100adc0                   0x920d0
+CodeListHead             0x1b643c0                   0x8c9ec8
 FOpen                    0x1008bf0                   0x8e150
 file_text_open_read      0x108e1a0                   0x15eb60
 buffer_load              0xee26c0                    0x1dcdc0
@@ -234,14 +244,52 @@ sprite_add               0xf84db0                    0x19f310
 audio_create_stream      0x1104ff0                   0x1a4840
 ```
 
-The DELTARUNE results match the existing IDB names and LooseMods' fixed RVAs
-(`RVA_READ_ENTIRE_FILE` 0x92C40, `RVA_GM_ALLOC` 0x38F430).
+The DELTARUNE results match the IDB names and the fixed RVAs LooseMods used before the runtime
+resolver (`ReadEntireFile` 0x92C40, allocator 0x38F430, CCode list 0x8C9EC8).
+
+## Runtime resolver (`modloader/include/runner_file_io.hpp`)
+
+`modloader::runner::ResolveFileIo()` is the C++ port of `resolve()`, built on the shared
+string/LEA/`.pdata` scanner `modloader/include/image_scan.hpp`. That header also holds
+`FunctionReferencing`, used by `vm_hooks.hpp` and ModHost. The signatures and anchor strings
+appear only in the header, as one-line `constexpr` values, and `tools/file_io_sigs.py` parses them
+from there. The steps, each depending on the one before:
+
+1. **ReadEntireFile**: the byte signature must have exactly one hit, at function + 0x25 (the
+   start is checked against `.pdata`). The string anchor with its two markers must give exactly
+   one function, and it must be the same one.
+2. **GmAlloc**: the first `E8` within 40 bytes after RER's `lea rdx, <LoadSave.cpp>`, and its
+   target must be a function start.
+3. **Path converters**: every `kSigReadWrapper` hit whose second call targets RER. A converter
+   that is the save-path mapper (`"Error! not allowing file operation…"`) is the sandbox one; the
+   other is the bundle one. Disagreeing wrappers fail the step.
+4. **FileExists**: exists wrappers match `kSigExistsWrapper` (`sub rsp,838h; …; call
+   <converter>; lea rcx,[rsp+20h]; call <FileExists>`). ExistsBundle is the one using the bundle
+   converter that `RunnerLoadGame` calls. ExistsSandbox uses the sandbox converter and must call
+   the same `FileExists`. Hooking `FileExists` covers both checks and every loader behind them.
+   The hook only says yes for paths inside the game folder that a mod provides, so save-area
+   lookups are unchanged unless the save area is the game folder.
+5. **CCode list head** (separate): the function referencing `"%d code buffers added (%d)\n"`
+   (the code-chunk loader) loads several `.data` globals with `mov r64,[rip+x]`. Only one of them
+   is also written by a `mov [rip+x],r64` somewhere in `.text`, by the `CCode` constructor
+   linking itself in. It resolves on both runners. What the list holds on YYC was not checked,
+   so LooseMods checks the first node's name (`gml_*`) before it uses the list for event
+   redirects.
+
+Measured in game: about 50 ms on DELTARUNE and 180 ms on DEM, run once in
+`ModulePreinitialize`.
+
+In-game check (2026-12-15):
+- DELTARUNE under Proton: a probe mod overrode `options.ini` and added `zz_added.txt`, which
+  the game does not ship. Its appended loose GML saw `file_exists` = 1, read `zz_added_ok`,
+  and got the overridden first line of `options.ini`. A missing file still reported 0. The second
+  launch was a compile-cache hit.
+- DEM under Wine: all parts resolved to the RVAs above. The runner's own reads of `options.ini`
+  and `DEM_loc.json` were overridden, and the modified UI strings appeared in game.
 
 ## Next steps
 
-- In LooseMods, replace `RVA_READ_ENTIRE_FILE` / `RVA_GM_ALLOC` with a runtime scan:
-  `SIG_READ_ENTIRE_FILE` in `.text`, with the string anchor as a cross-check, then GmAlloc
-  from the call site. Port `resolve()` to C++.
-- If overrides must add files the game doesn't ship, also hook exists-in-bundle
-  (DEM 0x1009570 / DR 0x90270). Its signature hasn't been derived yet.
-- Not tested in-game on DEM; everything above is static evidence.
+- `audio_create_stream` still bypasses RER. LooseMods covers it with its separate `mus\`
+  hook on the built-in (ROADMAP 36).
+- On YYC a patched `data.win` carries sprites and sounds but not code. Gate `code\` per runner
+  and fix the audio-group handling (RE/12, ROADMAP 5).

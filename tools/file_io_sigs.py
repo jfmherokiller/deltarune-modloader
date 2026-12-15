@@ -7,41 +7,58 @@ LEA scan, E8 call scan, .pdata function bounds). Evidence and disassembly: RE/11
 
     python3 tools/file_io_sigs.py <runner.exe> [--json]
 
+Signatures and anchor strings come from modloader/include/runner_file_io.hpp, the C++ resolver
+LooseMods runs in the game (one source for both); this tool applies the same rules offline.
+
 Resolves:
-  ReadEntireFile(path_utf8, u32* out_size) -> malloc'd, NUL-terminated buffer (or NULL)
+  ReadEntireFile(path_utf8, u32* out_size) -> runner-allocated, NUL-terminated buffer (or NULL)
       anchor A (string): the only function that takes the address of a .rdata string ending in
-          "\\Files\\IO\\Win32\\LoadSave.cpp" AND contains `mov ecx, 0FDE9h` (CP_UTF8) and
-          `mov r9d, 8000h` (setvbuf size)
-      anchor B (bytes):  SIG_READ_ENTIRE_FILE below (unique in .text of both runners)
+          kLoadSaveSource AND contains kMarkerUtf8 (mov ecx, CP_UTF8) and kMarkerSetvbuf
+      anchor B (bytes):  kSigReadEntireFile at function + kSigReadEntireFileOffset
       The two must agree.
   GM allocator: target of the E8 call right after ReadEntireFile's `lea rdx, <LoadSave.cpp>`.
-  ReadEntireFile wrappers (path converter + ReadEntireFile, 0x800-byte stack path):
-      "sandbox" = converter references "Error! not allowing file operation ..." (save-area mapper)
+  Read wrappers (kSigReadWrapper; converter + ReadEntireFile, 0x800-byte stack path):
+      "sandbox" = converter references kSandboxMapperString (save-area mapper)
       "bundle"  = the other one (program/bundle directory)
-  RunnerLoadGame: only function referencing "not in bundle" (loads data.win via the wrappers).
+  RunnerLoadGame: only function referencing kRunnerLoadGameString (loads data.win).
+  Exists checks (kSigExistsWrapper; converter + FileExists(abs path)):
+      ExistsBundle = bundle-converter one called from RunnerLoadGame; ExistsSandbox = the
+      sandbox-converter one with the same FileExists.
+  CodeListHead: the .data global loaded by a function referencing kCodeListString that some
+      code also stores to (the CCode constructor).
   FOpen: function referencing "\\Files\\IO\\LoadSaveFOpen.cpp" that calls both wrappers
       (backs file_text_open_read / file_bin_open / ini_open / json/csv loads).
   Built-ins: the registration pairs `lea rdx, fn ; ... ; lea rcx, "name"`.
 """
+import ast
+import bisect
 import json
+import os
 import re
 import struct
 import sys
 
-SIG_READ_ENTIRE_FILE = (
-    "48 8B F2 C7 44 24 28 00 00 00 00 48 8B F9 48 C7 44 24 20 00 00 00 00 "
-    "4C 8B C1 33 D2 B9 E9 FD 00 00 41 B9 FF FF FF FF FF 15"
-)
-SIG_READ_ENTIRE_FILE_START_DELTA = -0x25   # signature starts at function + 0x25
+HEADER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "modloader", "include",
+                      "runner_file_io.hpp")
 
-# push rbx; sub rsp,830h; mov rax,[__security_cookie]; xor rax,rsp; mov [rsp+820h],rax;
-# mov rbx,rdx; mov r8,rcx; mov edx,800h; lea rcx,[rsp+20h]; call <converter>;
-# mov rdx,rbx; lea rcx,[rsp+20h]; call ReadEntireFile
-SIG_WRAPPER = (
-    "40 53 48 81 EC 30 08 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 20 08 00 00 "
-    "48 8B DA 4C 8B C1 BA 00 08 00 00 48 8D 4C 24 20 E8 ?? ?? ?? ?? "
-    "48 8B D3 48 8D 4C 24 20 E8 ?? ?? ?? ??"
-)
+
+def load_constants(path=HEADER):
+    """`constexpr char kX[] = "...";` and `constexpr int kX = N, kY = M;` from the C++ header."""
+    out = {}
+    for line in open(path, encoding="utf-8"):
+        m = re.match(r'\s*constexpr char (k\w+)\[\] = ("(?:[^"\\]|\\.)*");', line)
+        if m:
+            out[m.group(1)] = ast.literal_eval(m.group(2))
+            continue
+        m = re.match(r"\s*constexpr int (.*);", line)
+        if m:
+            for part in m.group(1).split(","):
+                k, v = part.split("=")
+                out[k.strip()] = int(v.strip(), 0)
+    return out
+
+
+C = load_constants()
 
 BUILTINS = ["file_text_open_read", "file_bin_open", "buffer_load", "buffer_load_async",
             "sprite_add", "sprite_replace", "audio_create_stream", "font_add", "ini_open",
@@ -72,8 +89,10 @@ class Image:
             self.img[va:va + n] = raw[rptr:rptr + n]
             self.secs[name] = (va, va + vsz)
         exc_rva, exc_sz = struct.unpack_from("<II", raw, opt + 112 + 3 * 8)
-        self.funcs = sorted(struct.unpack_from("<II", self.img, exc_rva + 12 * i)
-                            for i in range(exc_sz // 12))
+        ents = sorted(struct.unpack_from("<III", self.img, exc_rva + 12 * i)
+                      for i in range(exc_sz // 12))
+        self.funcs = [(b, e) for b, e, _ in ents]
+        self.unwind = {b: u for b, _, u in ents}
         self.starts = [b for b, _ in self.funcs]
         self._lea = self._e8 = None
 
@@ -81,11 +100,28 @@ class Image:
         return self.secs[name]
 
     def func_of(self, rva):
-        import bisect
+        """.pdata chunk (begin, end) containing rva (C++: image::ChunkOf)."""
         k = bisect.bisect_right(self.starts, rva) - 1
         if k >= 0 and self.funcs[k][0] <= rva < self.funcs[k][1]:
             return self.funcs[k]
         return None
+
+    def start_of(self, rva):
+        """function start, following chained unwind info (C++: image::FunctionStart)."""
+        f = self.func_of(rva)
+        if not f:
+            return None
+        b, u = f[0], self.unwind[f[0]]
+        while self.img[u] >> 3 & 4:   # UNW_FLAG_CHAININFO
+            codes = (self.img[u + 2] + 1) & ~1
+            b, _, u = struct.unpack_from("<III", self.img, u + 4 + codes * 2)
+        return b
+
+    def call(self, site):
+        """target of an E8 call at site, else None."""
+        if self.img[site] != 0xE8:
+            return None
+        return site + 5 + struct.unpack_from("<i", self.img, site + 1)[0]
 
     def body(self, f):
         return bytes(self.img[f[0]:f[1]])
@@ -124,6 +160,19 @@ class Image:
                 self._e8.setdefault(s + 5 + struct.unpack_from("<i", self.img, s + 1)[0], []).append(s)
         return self._e8
 
+    def find_in(self, rx, f):
+        return rx.search(self.img, f[0], f[1]) is not None
+
+    def stored_to(self, g):
+        """some `mov [rip+disp], r64` in .text writes g (C++: image::IsStoredTo)."""
+        if not hasattr(self, "_st"):
+            lo, hi = self.sec(".text")
+            self._st = set()
+            for m in re.finditer(rb"[\x48\x4c]\x89[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]", self.img[lo:hi]):
+                s = lo + m.start()
+                self._st.add(s + 7 + struct.unpack_from("<i", self.img, s + 3)[0])
+        return g in self._st
+
     def funcs_referencing(self, str_rva):
         return sorted({self.func_of(s) for s in self.lea.get(str_rva, []) if self.func_of(s)})
 
@@ -136,65 +185,110 @@ class Image:
                 for i in range(len(b) - 4) if b[i] == 0xE8]
 
 
+def strings_exact(im, text):
+    return [s for s in im.strings_ending(text) if bytes(im.img[s:s + len(text) + 1]) == text + b"\0"]
+
+
+def functions_referencing(im, strs):
+    """distinct function starts with a RIP-relative LEA of one of strs (C++: FunctionsOf(LeaSites))."""
+    out = []
+    for s in strs:
+        for site in im.lea.get(s, []):
+            f = im.start_of(site)
+            if f is not None and f not in out:
+                out.append(f)
+    return out
+
+
 def resolve(path):
     im = Image(path)
     r = {"exe": path.replace("\\", "/").split("/")[-1]}
 
-    # --- ReadEntireFile, anchor A (string + body markers)
-    loadsave = [s for s in im.strings_ending(b"\\Files\\IO\\Win32\\LoadSave.cpp")]
-    cand = []
-    for s in loadsave:
-        for f in im.funcs_referencing(s):
-            b = im.body(f)
-            if b"\xb9\xe9\xfd\x00\x00" in b and b"\x41\xb9\x00\x80\x00\x00" in b:
-                cand.append(f)
-    r["ReadEntireFile_by_string"] = [hex(f[0]) for f in cand]
-    # --- anchor B (byte signature)
-    hits = im.find(pattern(SIG_READ_ENTIRE_FILE))
-    r["ReadEntireFile_by_sig"] = [hex(h + SIG_READ_ENTIRE_FILE_START_DELTA) for h in hits]
-    rer = cand[0][0] if len(cand) == 1 else None
-    r["ReadEntireFile"] = hex(rer) if rer and r["ReadEntireFile_by_sig"] == [hex(rer)] else None
-    if not r["ReadEntireFile"]:
-        return r
-    f = im.func_of(rer)
-
-    # --- allocator: E8 after `lea rdx, <LoadSave.cpp>` inside ReadEntireFile
+    # --- ReadEntireFile, anchor B (byte signature)
+    hits = im.find(pattern(C["kSigReadEntireFile"]))
+    r["ReadEntireFile_by_sig"] = [hex(h - C["kSigReadEntireFileOffset"]) for h in hits]
+    by_sig = hits[0] - C["kSigReadEntireFileOffset"] if len(hits) == 1 else None
+    if by_sig is not None and im.start_of(hits[0]) != by_sig:
+        by_sig = None
+    # --- anchor A (string + body markers)
+    loadsave = im.strings_ending(C["kLoadSaveSource"].encode())
+    marked = []
     for s in loadsave:
         for site in im.lea.get(s, []):
-            if f[0] <= site < f[1]:
-                for k in range(site + 7, site + 40):
-                    if im.img[k] == 0xE8:
-                        r["GmAlloc"] = hex(k + 5 + struct.unpack_from("<i", im.img, k + 1)[0])
-                        r["GmAlloc_line_arg"] = struct.unpack_from("<I", im.img, k - 4)[0]
-                        break
+            f = im.func_of(site)
+            if f and im.find_in(pattern(C["kMarkerUtf8"]), f) and im.find_in(pattern(C["kMarkerSetvbuf"]), f):
+                marked.append(site)
+    by_string = []
+    for site in marked:
+        if im.start_of(site) not in by_string:
+            by_string.append(im.start_of(site))
+    r["ReadEntireFile_by_string"] = [hex(f) for f in by_string]
+    rer = by_sig if by_sig is not None and by_string == [by_sig] else None
+    r["ReadEntireFile"] = hex(rer) if rer is not None else None
+    if rer is None:
+        return r
 
-    # --- wrappers
-    sandbox = set()
-    for s in im.strings_ending(b"Error! not allowing file operation with filename '%s'.\n"):
-        sandbox |= {g[0] for g in im.funcs_referencing(s)}
-    wrx = pattern(SIG_WRAPPER)
+    # --- allocator: first E8 after `lea rdx, <LoadSave.cpp>` inside ReadEntireFile
+    for site in marked:
+        if im.start_of(site) != rer:
+            continue
+        for k in range(site + 7, site + 40):
+            if im.img[k] == 0xE8:
+                t = im.call(k)
+                if im.start_of(t) == t:
+                    r["GmAlloc"] = hex(t)
+                    r["GmAlloc_line_arg"] = struct.unpack_from("<I", im.img, k - 4)[0]
+                break
+        break
+
+    # --- read wrappers -> converters
+    mapper = functions_referencing(im, strings_exact(im, C["kSandboxMapperString"].encode()))
+    mapper = mapper[0] if len(mapper) == 1 else None
     wr = {}
-    for c in im.callers(rer):
-        m = wrx.match(bytes(im.img[c[0]:c[0] + 64]))
-        if not m:
+    for w in im.find(pattern(C["kSigReadWrapper"])):
+        if im.call(w + C["kReadWrapperReadCall"]) != rer:
             continue
-        e1 = c[0] + 0x2B   # first E8 (converter)
-        conv = e1 + 5 + struct.unpack_from("<i", im.img, e1 + 1)[0]
-        e2 = c[0] + 0x38   # second E8 (ReadEntireFile)
-        if e2 + 5 + struct.unpack_from("<i", im.img, e2 + 1)[0] != rer:
-            continue
-        kind = "sandbox" if conv in sandbox else "bundle"
-        wr.setdefault(kind, []).append({"wrapper": hex(c[0]), "converter": hex(conv)})
+        conv = im.call(w + C["kReadWrapperConvCall"])
+        kind = "sandbox" if conv == mapper else "bundle"
+        wr.setdefault(kind, []).append({"wrapper": hex(w), "converter": hex(conv)})
     r["wrappers"] = wr
     r["ReadEntireFile_callers"] = [hex(c[0]) for c in im.callers(rer)]
     wset = {int(w["wrapper"], 16) for v in wr.values() for w in v}
+    conv = {k: {int(w["converter"], 16) for w in v} for k, v in wr.items()}
 
-    # --- RunnerLoadGame (data.win) and FOpen
-    for s in im.strings_ending(b"not in bundle"):
-        if im.img[s:s + 14] == b"not in bundle\0":
-            fs = im.funcs_referencing(s)
-            r["RunnerLoadGame"] = [hex(g[0]) for g in fs]
-            r["RunnerLoadGame_calls_wrappers"] = [bool(wset & set(im.call_targets(g))) for g in fs]
+    # --- RunnerLoadGame (data.win)
+    rlg = functions_referencing(im, strings_exact(im, C["kRunnerLoadGameString"].encode()))
+    r["RunnerLoadGame"] = [hex(g) for g in rlg]
+    r["RunnerLoadGame_calls_wrappers"] = [any(im.start_of(s) == g for w in wset for s in im.e8.get(w, []))
+                                          for g in rlg]
+
+    # --- exists checks -> FileExists
+    if len(rlg) == 1 and len(conv.get("bundle", ())) == 1 and len(conv.get("sandbox", ())) == 1:
+        (bconv,), (sconv,) = conv["bundle"], conv["sandbox"]
+        ex = im.find(pattern(C["kSigExistsWrapper"]))
+        eb = [w for w in ex if im.call(w + C["kExistsWrapperConvCall"]) == bconv
+              and any(im.start_of(s) == rlg[0] for s in im.e8.get(w, []))]
+        if len(eb) == 1:
+            fe = im.call(eb[0] + C["kExistsWrapperInnerCall"])
+            es = [w for w in ex if im.call(w + C["kExistsWrapperConvCall"]) == sconv
+                  and im.call(w + C["kExistsWrapperInnerCall"]) == fe]
+            r["ExistsBundle"] = hex(eb[0])
+            r["ExistsSandbox"] = [hex(w) for w in es]
+            r["FileExists"] = hex(fe) if es and im.start_of(fe) == fe else None
+
+    # --- CCode list head
+    stored = []
+    dlo, dhi = im.sec(".data")
+    for f in functions_referencing(im, strings_exact(im, C["kCodeListString"].encode())):
+        b, e = im.func_of(f)
+        for i in range(b, e - 6):
+            if im.img[i] in (0x48, 0x4C) and im.img[i + 1] == 0x8B and (im.img[i + 2] & 0xC7) == 5:
+                g = i + 7 + struct.unpack_from("<i", im.img, i + 3)[0]
+                if dlo <= g < dhi and g not in stored and im.stored_to(g):
+                    stored.append(g)
+    r["CodeListHead"] = hex(stored[0]) if len(stored) == 1 else [hex(g) for g in stored]
+
+    # --- FOpen
     fo = []
     for s in im.strings_ending(b"\\Files\\IO\\LoadSaveFOpen.cpp"):
         for g in im.funcs_referencing(s):

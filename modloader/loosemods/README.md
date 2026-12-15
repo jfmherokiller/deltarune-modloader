@@ -26,14 +26,54 @@ Hooks use Aurie's `MmCreateHook`. Event redirects and script logging reuse YYToo
 
 Script redirects use the shared `GmScriptHooks` interface (`yyc_interop/include/script_hooks.hpp`). It holds one hook on the interpreter's frame-push routine for every plugin in the process.
 
-## Game-specific parts
+## Runner parts (found at run time)
 
-| Part | Status outside DELTARUNE build `0x685E7007` |
-|---|---|
-| `ReadEntireFile` hook | Off. Fixed RVA, checked against a 16-byte prologue; the log says so |
-| Runner allocator | Off. Fixed RVA, checked against a 16-byte prologue |
-| `CCode` list head, used to find redirect substitutes by name | Off. Fixed RVA |
-| Everything else | Works in any GameMaker game |
+`ModulePreinitialize` resolves the runner's file-read path with `modloader/include/runner_file_io.hpp`
+(evidence and signatures: `RE/11_file_io.md`). No address is fixed, so the same DLL works on VM and
+YYC runners. The resolve takes about 50 ms on DELTARUNE and 180 ms on Dwarf Eats Mountain.
+
+| Part | How it is found | Needed for |
+|---|---|---|
+| `ReadEntireFile` | rel32-free byte signature at function + 0x25, and the only function referencing `...\Files\IO\Win32\LoadSave.cpp` with the CP_UTF8 / `setvbuf` markers. Both must name the same function | file overrides, loose GML / sprites / sounds |
+| Runner allocator | the call right after `ReadEntireFile`'s `LoadSave.cpp` reference (its prologue differs between runners, so it is never matched by bytes) | serving a patched `data.win` |
+| `FileExists` | read wrappers (converter + `ReadEntireFile`) give the bundle and sandbox path converters; the exists wrapper that `RunnerLoadGame` (`"not in bundle"`) calls with the bundle converter gives `FileExists`, and the sandbox exists wrapper must call the same one | files added by mods |
+| `CCode` list head | the `.data` global loaded by the function referencing `"%d code buffers added (%d)\n"` that some code also stores to. On first use it must point at code named `gml_*` | finding event-redirect substitutes by name |
+
+The log has one line per part, for example:
+
+```
+[loosemods] runner resolve (47 ms): ReadEntireFile +0x92c40, allocator +0x38f430, FileExists +0x920d0, CCode list +0x8c9ec8
+[loosemods] file overrides: on
+[loosemods] files added by mods: on
+[loosemods] loose GML / sprites / sounds: on
+[loosemods] event redirects: on (CCode list checked on first use)
+```
+
+A part that does not resolve logs `OFF (<reason>)`, and nothing that depends on it is hooked.
+`files added by mods` is off when no mod is enabled. LooseMods no longer checks the DELTARUNE
+build anywhere. Its other parts are generic or act only on their own input: the Wine fix rewrites
+only a child command line that passes a relative `data.win`, as DELTARUNE's chapter relaunch does,
+and the `mus\` hook only acts on files a mod ships.
+
+**Added files.** Most loaders (`file_exists`, `buffer_load`, `sprite_add`, `file_bin_open`,
+`file_text_open_read`, audio groups) first ask the runner whether the file exists, in the game
+folder or the save area, and return early on a miss. `ReadEntireFile` alone could therefore only
+replace files the game already ships. Both exists checks end in one `FileExists(absolute path)`.
+LooseMods hooks it, and a path inside the game folder that some mod provides counts as existing.
+The read then goes through `ReadEntireFile` and the normal override lookup. With `log_files=1`
+each such answer is logged as `ADDED "<path>" exists => "<mod file>"`.
+
+**YYC games.** File overrides and added files work. A patched `data.win` is served as on VM, but
+YYC code does not run from `data.win`, so `code\` changes have no effect there; sprites and sounds
+do (`RE/12_yyc_assets_and_code.md`, ROADMAP 5).
+
+Verified 2026-12-15:
+- DELTARUNE launcher under Proton: a probe mod overrode `options.ini` and added `zz_added.txt`.
+  Its appended loose GML read back `exists_added=1 added=zz_added_ok options_line1=; zz_override
+  exists_missing=0`. The second launch was a compile-cache hit.
+- Dwarf Eats Mountain 1.1.0 (YYC) under Wine: all four parts resolved
+  (`ReadEntireFile +0x100b8b0, allocator +0xefc530, FileExists +0x100adc0`). Overrides of
+  `options.ini` and `DEM_loc.json` were served, and the game showed the modified UI strings.
 
 ## Loose-GML compile cache
 

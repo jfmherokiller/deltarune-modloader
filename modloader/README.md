@@ -64,6 +64,9 @@ DELTARUNE\
   the install folder can be replaced by the same relative path under
   `mods\<Mod>\`. The last mod in the load order wins. This covers
   each chapter's `data.win`, `lang\*.json`, `options.ini`, and `audiogroup*.dat`.
+  A mod can also **add** files the game does not ship: LooseMods hooks the runner's
+  `FileExists` too, so `file_exists`, `buffer_load`, `sprite_add`, `file_text_open_read` and
+  the other loaders find a file under `mods\<Mod>\` at its game-relative path.
   Streamed `.ogg` audio is opened by the audio engine, not `ReadEntireFile`; it has its own
   override path, see "Streamed music and sounds" below.
 * **Script redirects** (`redirects.txt`): `target = substitute`, one per line, `#` comments.
@@ -396,19 +399,25 @@ runner details are in `docs/mod_storage.md`.
 
 ## Safety
 
-The proxy contains no game addresses. LooseMods' file overrides and loose GML are pinned to
-DELTARUNE.exe build `TimeDateStamp 0x685E7007` (md5 `7bf3cccc2e54481ced3a149e1a083684`).
-LooseMods checks the first 16 bytes of `ReadEntireFile` and of the allocator first. In
-another game, or after a game update that moves them, it logs "... does not match this exe
-...: file overrides and loose GML are off" and installs no game hooks, so the game runs
-unmodded.
+The proxy contains no game addresses. LooseMods has none either: at start-up it finds
+`ReadEntireFile`, the runner allocator, `FileExists` and the CCode list from byte signatures and
+string anchors (`modloader/include/runner_file_io.hpp`; evidence in `RE/11_file_io.md`). The same
+code resolves DELTARUNE (VM) and Dwarf Eats Mountain (YYC). A part is on only if its target
+resolves, and `mods\modloader.log` lists each one (`runner resolve: ...`, then `file overrides:
+on`, `files added by mods: on`, `loose GML / sprites / sounds: on`, `event redirects: on`, or
+`OFF (<reason>)`). If a game update breaks a signature, that part stays off and the game runs
+without it.
 
 Script redirects find their hook point by name at run time and are not pinned.
 
 ## Addresses
 
-| What | RVA | Doc |
+LooseMods resolves these at run time (`runner_file_io.hpp`). The DELTARUNE values are listed so
+they can be matched against the IDB:
+
+| What | DELTARUNE RVA | Doc |
 |---|---|---|
-| `ReadEntireFile(const char* utf8, unsigned* size)` | `0x92C40` | RE/09 |
-| Runner allocator used by `ReadEntireFile` | `0x38F430` | RE/09 |
-| CCode list head (`CCode::m_Next` @ +8, `m_Name` @ +128) | `0x8C9EC8` | RE/10 |
+| `ReadEntireFile(const char* utf8, unsigned* size)` | `0x92C40` | RE/09, RE/11 |
+| Runner allocator used by `ReadEntireFile` | `0x38F430` | RE/09, RE/11 |
+| `FileExists(absolute path)`, behind exists-in-bundle / exists-in-sandbox | `0x920D0` | RE/11 |
+| CCode list head (`CCode::m_Next` @ +8, `m_Name` @ +128) | `0x8C9EC8` | RE/10, RE/11 |

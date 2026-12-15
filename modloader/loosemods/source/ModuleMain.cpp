@@ -3,9 +3,10 @@
 // Install: mods\aurie\LooseMods.dll (next to YYToolkit.dll). Settings: [loader] in
 // mods\modloader.ini. Log: mods\modloader.log (shared with the proxy, lines tagged [loosemods]).
 //
-//   1. File overrides: hooks the runner's whole-file read, ReadEntireFile (RVA 0x92C40,
-//      RE/09_datawin_loader.md). Any file the game reads from inside its install folder can be
-//      replaced by a file with the same relative path in mods\<ModName>\ .
+//   1. File overrides: hooks the runner's whole-file read, ReadEntireFile (RE/09_datawin_loader.md,
+//      RE/11_file_io.md). Any file the game reads from inside its install folder can be
+//      replaced by a file with the same relative path in mods\<ModName>\ . A second hook on the
+//      runner's FileExists lets a mod also add files the game does not ship.
 //   2. Loose GML / sprites / sounds: when the game reads a data.win and an enabled mod has
 //      code\*.gml|*.patch|*.diff, sprites\*.png or sounds\*.ogg|*.wav for it, LooseModCompiler
 //      (or UTMT's CLI) patches a copy in memory and the game gets the result. data.win on disk
@@ -22,8 +23,9 @@
 //   5. Wine only: rewrites the chapter self-relaunch command line to an absolute data.win path
 //      (Wine does not apply lpCurrentDirectory before resolving it).
 //
-// Items 1 and 2 hook fixed addresses of the current DELTARUNE build, each checked against a
-// 16-byte prologue first; in any other game or build they stay off and the log says so.
+// Items 1 and 2 find their hook targets at run time with modloader/include/runner_file_io.hpp
+// (byte signature + string anchor, no fixed addresses), so they work on VM and YYC runners. The
+// log says which parts resolved; a part that does not resolve stays off.
 // Hooks that must be in place before the game reads data.win are installed from
 // ModulePreinitialize, which Aurie runs while the main thread is still parked at the entry
 // point. Redirects and log_scripts start from ModuleInitialize, once YYToolkit is up; the
@@ -36,6 +38,7 @@
 #include <YYToolkit/YYTK_Shared.hpp>
 #include <script_hooks.hpp>
 #include <append_log.hpp>
+#include <runner_file_io.hpp>
 #include "GmlCache.hpp"
 #include <windows.h>
 #include <cstdio>
@@ -52,15 +55,7 @@ using namespace YYTK;
 
 namespace
 {
-	// ------------------------------------------------------------------ layout (DELTARUNE build 0x685E7007)
-	constexpr uintptr_t RVA_READ_ENTIRE_FILE = 0x92C40;
-	constexpr uintptr_t RVA_CCODE_LIST_HEAD = 0x8C9EC8;   // CCode* list head (CCode::m_Next chain)
-	constexpr uintptr_t RVA_GM_ALLOC = 0x38F430;          // allocator ReadEntireFile uses (sub_14038F430)
-
-	const unsigned char SIG_READ_ENTIRE_FILE[16] = {
-		0x40, 0x55, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x8D, 0x6C, 0x24, 0x30, 0x48, 0x89, 0x5D, 0x20, 0x48 };
-	const unsigned char SIG_GM_ALLOC[16] = {
-		0x40, 0x53, 0x56, 0x57, 0x48, 0x81, 0xEC, 0x70, 0x04, 0x00, 0x00, 0x0F, 0x29, 0xB4, 0x24, 0x60 };
+	namespace rt = modloader::runner;
 
 	// ------------------------------------------------------------------ state
 	constexpr int MAX_MODS = 64;
@@ -87,7 +82,8 @@ namespace
 	// mod provides (see g_ModCode). Each line names the providing mod(s) when there are any.
 	int g_LogScripts = 0;
 	modloader::AppendLog g_Log;
-	CCode** g_CCodeListHead = nullptr;
+	CCode** g_CCodeListHead = nullptr;   // runner's CCode list (redirect substitutes by name)
+	bool g_CCodeListChecked = false;
 	bool g_Enabled = false;
 
 	// ------------------------------------------------------------------ logging
@@ -218,8 +214,8 @@ namespace
 	}
 
 	// ------------------------------------------------------------------ file overrides
-	using PFN_ReadEntireFile = void* (*)(const char*, unsigned int*);
-	PFN_ReadEntireFile g_OrigReadEntireFile = nullptr;
+	rt::PFN_ReadEntireFile g_OrigReadEntireFile = nullptr;
+	rt::PFN_FileExists g_OrigFileExists = nullptr;
 
 	// Map a game-requested path to mods\<Mod>\<relative path>, last mod wins.
 	int FindOverride(const char* path_utf8, char* out_utf8, int out_n)
@@ -249,14 +245,13 @@ namespace
 	// (LooseModCompiler, or UndertaleModCli + tools\ImportLooseMod.csx) runs on the vanilla
 	// data.win, the patched bytes come back over a named pipe and are handed to the game in a
 	// buffer from the runner's own allocator.
-	using PFN_GmAlloc = void* (*)(size_t, __int64, __int64, char);
-	PFN_GmAlloc g_GmAlloc = nullptr;
+	rt::PFN_GmAlloc g_GmAlloc = nullptr;
 	WCHAR g_UtmtCli[MAX_PATH * 2], g_ImportScript[MAX_PATH * 2];
 	DWORD g_GmlTimeoutMs = 300000;
 	int g_GmlCache = 1;            // [loader] gml_cache, overridden by env DR_GML_CACHE
 	std::wstring g_ModulePath;     // LooseMods.dll, part of the cache key
 
-	void* GmAllocBytes(size_t n) { return g_GmAlloc(n, 0, 0, 0); }
+	void* GmAllocBytes(size_t n) { return g_GmAlloc(n, nullptr, 0, false); }
 
 	std::vector<std::wstring> SplitDirs(const WCHAR* dirs)
 	{
@@ -278,7 +273,7 @@ namespace
 		DWORD n;
 		unsigned long long len = 0;
 		if (!ReadFile(rx->pipe, &len, 8, &n, nullptr) || n != 8 || len == 0 || len > 0xFFFFFFF0ull) return 0;
-		rx->buf = (unsigned char*)g_GmAlloc((size_t)len + 1, 0, 0, 0);
+		rx->buf = (unsigned char*)GmAllocBytes((size_t)len + 1);
 		if (!rx->buf) return 0;
 		rx->len = len;
 		while (rx->got < len) {
@@ -523,6 +518,20 @@ namespace
 		return buf;
 	}
 
+	// The runner's FileExists(absolute path), behind its "exists in bundle / in save area" checks.
+	// Most loaders (buffer_load, sprite_add, file_bin_open, audio groups, ...) ask it before
+	// reading, so without this hook a mod could only replace files the game already ships. A
+	// path inside the game folder that a mod provides counts as existing; the read then goes
+	// through ReadEntireFile and FindOverride as usual.
+	bool HookedFileExists(const char* path)
+	{
+		if (g_OrigFileExists(path)) return true;
+		char over[MAX_PATH * 6];
+		if (!FindOverride(path, over, sizeof over)) return false;
+		if (g_LogFiles) Log("ADDED \"%s\" exists => \"%s\"", path ? path : "(null)", over);
+		return true;
+	}
+
 	// ------------------------------------------------------------------ streamed audio overrides
 	// DELTARUNE streams its music with audio_create_stream("mus/<file>.ogg") (snd_init; the
 	// launcher passes working_directory + "../mus/<file>.ogg"). Those files have no SOND entry and
@@ -698,6 +707,16 @@ namespace
 	// ------------------------------------------------------------------ redirects + script log (YYToolkit)
 	CCode* FindCCodeByName(const char* name)
 	{
+		if (g_CCodeListHead && !g_CCodeListChecked) {
+			// The head was found by a code pattern; trust it only if it points at named code.
+			g_CCodeListChecked = true;
+			CCode* first = *g_CCodeListHead;
+			if (!first || !first->m_Name || strncmp(first->m_Name, "gml_", 4) != 0) {
+				Log("CCode list head %p does not hold named code (first node %p): event redirects are off",
+					(void*)g_CCodeListHead, (void*)first);
+				g_CCodeListHead = nullptr;
+			}
+		}
 		if (!g_CCodeListHead) return nullptr;
 		for (CCode* node = *g_CCodeListHead; node; node = node->m_Next)
 			if (node->m_Name && strcmp(node->m_Name, name) == 0) return node;
@@ -807,14 +826,6 @@ namespace
 	}
 
 	// ------------------------------------------------------------------ setup
-	bool CheckSig(const char* what, const void* addr, const unsigned char* sig)
-	{
-		if (memcmp(addr, sig, 16) == 0) return true;
-		Log("%s at %p does not match this exe (not DELTARUNE, or another DELTARUNE build): "
-			"file overrides and loose GML are off", what, addr);
-		return false;
-	}
-
 	template <class T>
 	bool Hook(const char* what, void* target, T detour, T* original)
 	{
@@ -824,6 +835,41 @@ namespace
 		if (!AurieSuccess(s)) return false;
 		*original = reinterpret_cast<T>(trampoline);
 		return true;
+	}
+
+	std::string Rva(const void* p)
+	{
+		if (!p) return "not found";
+		char b[32];
+		snprintf(b, sizeof b, "+0x%llx", (unsigned long long)((const char*)p - (const char*)GetModuleHandleW(nullptr)));
+		return b;
+	}
+
+	// Finds the runner's file-read path (runner_file_io.hpp; RE/11_file_io.md) and hooks it.
+	// Each part is on only if its target resolved; the log lists what is on and off and why.
+	void ResolveAndHookRunner()
+	{
+		DWORD t0 = GetTickCount();
+		rt::FileIo io = rt::ResolveFileIo();
+		std::string listWhy;
+		g_CCodeListHead = (CCode**)rt::ResolveCodeListHead(listWhy);
+		Log("runner resolve (%lu ms): ReadEntireFile %s, allocator %s, FileExists %s, CCode list %s",
+			GetTickCount() - t0, Rva(io.readEntireFile).c_str(), Rva(io.gmAlloc).c_str(),
+			Rva(io.fileExists).c_str(), Rva(g_CCodeListHead).c_str());
+
+		bool reading = io.readEntireFile && Hook("ReadEntireFile", io.readEntireFile,
+			(rt::PFN_ReadEntireFile)&HookedReadEntireFile, &g_OrigReadEntireFile);
+		if (reading) g_GmAlloc = (rt::PFN_GmAlloc)io.gmAlloc;
+		bool adding = reading && io.fileExists && g_ModCount > 0 && Hook("FileExists", io.fileExists,
+			(rt::PFN_FileExists)&HookedFileExists, &g_OrigFileExists);
+
+		Log("file overrides: %s", reading ? "on" : ("OFF (ReadEntireFile " + io.readWhy + ")").c_str());
+		Log("files added by mods: %s", adding ? "on" : !reading ? "OFF (needs file overrides)" :
+			g_ModCount <= 0 ? "off (no mods)" : ("OFF (FileExists: " + io.existsWhy + ")").c_str());
+		Log("loose GML / sprites / sounds: %s", reading && g_GmAlloc ? "on" :
+			("OFF (allocator: " + (reading ? io.allocWhy : "needs file overrides") + ")").c_str());
+		Log("event redirects: %s", g_CCodeListHead ? "on (CCode list checked on first use)" :
+			("OFF (CCode list: " + listWhy + ")").c_str());
 	}
 
 	std::wstring IniString(const wchar_t* key, const wchar_t* fallback = L"")
@@ -873,14 +919,7 @@ EXPORTED AurieStatus ModulePreinitialize(IN AurieModule* Module, IN const fs::pa
 	ScanStreamOverrides();
 	g_Enabled = true;
 
-	char* base = (char*)GetModuleHandleW(nullptr);
-	void* ref = base + RVA_READ_ENTIRE_FILE;
-	if (CheckSig("ReadEntireFile", ref, SIG_READ_ENTIRE_FILE)) {
-		g_CCodeListHead = (CCode**)(base + RVA_CCODE_LIST_HEAD);
-		if (CheckSig("GM allocator", base + RVA_GM_ALLOC, SIG_GM_ALLOC))
-			g_GmAlloc = (PFN_GmAlloc)(base + RVA_GM_ALLOC);
-		Hook("ReadEntireFile", ref, &HookedReadEntireFile, &g_OrigReadEntireFile);
-	}
+	ResolveAndHookRunner();
 
 	HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
 	if (ntdll && GetProcAddress(ntdll, "wine_get_version")) {
@@ -904,7 +943,7 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
 	}
 	if (!g_EventRedirects.empty() || !g_ScriptRedirects.empty() || g_LogScripts || !g_StreamOverrides.empty()) {
 		if (!g_EventRedirects.empty() && !g_CCodeListHead)
-			Log("event redirects need the DELTARUNE code list; they are off in this exe");
+			Log("event redirects need the runner's CCode list, which was not found; they are off");
 		AurieStatus s = yytk->CreateCallback(Module, EVENT_OBJECT_CALL, CodeCallback, 0);
 		Log("EVENT_OBJECT_CALL callback (redirects, log_scripts, stream overrides): %s", AurieStatusToString(s));
 	}

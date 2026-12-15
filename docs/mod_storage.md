@@ -77,11 +77,11 @@ function.
 | `FUNC` chunk loader | References `"Error on load\nUnable to find function %s\n"` | `0x1400B72E0` | `0x140F1D600` |
 | Save-path mapper (`LoadSave::_GetSaveFileName`, our name) | References `"Error! not allowing file operation with filename '%s'.\n"` | `0x140092580` | `0x14100B260` |
 
-Use `yyc::vm::detail::FunctionReferencing(text)` from `yyc_interop/include/vm_hooks.hpp`. It
-finds the one function whose code takes a RIP-relative `lea` of a string, and it is how
-`VM_PushFrame` is found. Move it to a shared header so ModHost can include it without the VM hook
-code. Then give it a suffix-match variant, because the `Code_Function.cpp` path differs between
-runner builds.
+Use `modloader::image::FunctionReferencing(text)` from `modloader/include/image_scan.hpp`. It
+finds the one function whose code takes a RIP-relative `lea` of a string; `vm_hooks.hpp` finds
+`VM_PushFrame` with it and LooseMods' file-I/O resolver (`runner_file_io.hpp`) is built on the same
+header. `FunctionReferencingSuffix(suffix)` is the suffix-match variant, because the
+`Code_Function.cpp` path differs between runner builds.
 
 ### When to call it
 

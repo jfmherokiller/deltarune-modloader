@@ -16,7 +16,7 @@ Labels used below:
 | Layer | BepInEx equivalent | Lives in | State |
 |---|---|---|---|
 | `version.dll` bootstrap proxy | Doorstop | this repo, `modloader/src/bootstrap.c` | only parks the entry point and loads AurieCore, plus the fixes AurieCore needs (Wine early-launch, cwd, console) |
-| LooseMods | (game-specific patchers) | this repo, `modloader/loosemods` | file overrides, loose GML, `redirects.txt`; file hooks only for DELTARUNE (fixed RVAs) |
+| LooseMods | (game-specific patchers) | this repo, `modloader/loosemods` | file overrides (also new files), loose GML, `redirects.txt`; runner hooks found at run time (`runner_file_io.hpp`), on VM and YYC |
 | Aurie | (preloader) | upstream | works under Wine with our loader fix; see Aurie #23 |
 | YYToolkit | runtime glue / Il2CppInterop core | fork `deltarune`, PRs upstream | runner detection, built-ins, `ExecuteCodeObject` (PR #91) |
 | script registry + hooks by name | Harmony + interop | `modloader/yyc_interop` (`script_hooks.hpp`) | observe/redirect by name on VM and YYC, verified on both; full detours on YYC only |
@@ -161,6 +161,20 @@ BepInEx sits on top of its runtime libraries.
   Sweet trio fight showed "Scripted fight: Sweet can't be spared" and went on. LooseModCompiler
   builds Ch1–5 cleanly (code OK (17), import OK).
 
+## Done (2026-12-15)
+
+- **LooseMods runner resolver (RE/11).** The fixed RVAs and 16-byte prologue checks are gone.
+  `modloader/include/runner_file_io.hpp` finds `ReadEntireFile` from a rel32-free signature and
+  the `LoadSave.cpp` anchor, which must agree. It takes the allocator from `ReadEntireFile`'s
+  own call site, `FileExists` from the bundle and sandbox exists wrappers, and the CCode list
+  head from the code-chunk loader. The CCode list is checked for `gml_*` names on first use. It
+  is built on `image_scan.hpp`, the string-xref finder shared with `vm_hooks.hpp` and ModHost.
+  `tools/file_io_sigs.py` reads the same signatures from the header. `FileExists` is hooked, so
+  mods can add files the game does not ship. The log has one on/off line per part.
+  Verified: on DELTARUNE under Proton, an override, an added file and loose GML all worked, and
+  the second launch was a compile-cache hit. On Dwarf Eats Mountain under Wine, all parts
+  resolved, and overrides of `options.ini` and `DEM_loc.json` showed in game.
+
 ## Framework tasks
 
 1. **[feature] M: after-call hooks on VM.** `VM_PushFrame` only sees the call start. Seeing the
@@ -220,9 +234,13 @@ BepInEx sits on top of its runtime libraries.
    VM and YYC runners. Design, per-runner details and limits: `compiler/RUNTIME_COMPILER.md`
    ("Runtime GML API", "YYC: running linked bytecode", "VM: running linked bytecode").
    Follow-ups: 42–46.
-5. **[feature] M: generic loose-asset overrides.** Find `ReadEntireFile` by signature instead of
-   by RVA, so the data.win redirect works in other VM games. YYC data.win still holds sprites,
-   sounds and strings, so asset mods would also work on YYC games.
+5. **[feature] M: generic loose-asset overrides.** The runtime resolver part is done (see Done
+   2026-12-15): `ReadEntireFile`, the allocator and `FileExists` are found by signature and
+   string anchor, and file overrides work on Dwarf Eats Mountain (YYC). Still open, from RE/12:
+   - on YYC, `code\` in a patched `data.win` does nothing. Log it and skip the compile when a
+     mod has only code;
+   - ImportLooseMod has to replace sounds inside their own audio group and set `AudioLength`;
+   - test a sprite mod on DEM through LooseMods (RE/12 only tested a pre-patched `data.win`).
 6. **[feature] S: version and feature checks.** Plugins built against new YYToolkit methods must
    not call them on an older YYToolkit. Bump `YYTK_MINOR` in the fork (and suggest it upstream),
    and gate in `yyc_interop`.
