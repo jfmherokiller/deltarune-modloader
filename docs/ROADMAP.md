@@ -236,11 +236,10 @@ BepInEx sits on top of its runtime libraries.
    Follow-ups: 42–46.
 5. **[feature] M: generic loose-asset overrides.** The runtime resolver part is done (see Done
    2026-12-15): `ReadEntireFile`, the allocator and `FileExists` are found by signature and
-   string anchor, and file overrides work on Dwarf Eats Mountain (YYC). Still open, from RE/12:
-   - on YYC, `code\` in a patched `data.win` does nothing. Log it and skip the compile when a
-     mod has only code;
-   - ImportLooseMod has to replace sounds inside their own audio group and set `AudioLength`;
-   - test a sprite mod on DEM through LooseMods (RE/12 only tested a pre-patched `data.win`).
+   string anchor, and file overrides work on Dwarf Eats Mountain (YYC). The plan for the rest,
+   with the VM/YYC comparison and runner detection, is `docs/loose_files_other_games.md`. Still
+   open, as tasks 49–55: the audio-group bug and `AudioLength` (49), skipping `code\` on YYC with
+   a runner line in the log (50), and a sprite mod on DEM through LooseMods (51).
 6. **[feature] S: version and feature checks.** Plugins built against new YYToolkit methods must
    not call them on an older YYToolkit. Bump `YYTK_MINOR` in the fork (and suggest it upstream),
    and gate in `yyc_interop`.
@@ -488,6 +487,41 @@ locations and code-entry evidence for each one.
     `config.ini` was moved on DEM. Still open: the DialogueBacklog port (t_33d3cfc6) and the
     YYToolkit `AddBuiltinFunction` upstream step.
 48. **[idea] M (optional, later): DialogueBacklog character portraits** next to speaker names.
+
+## Loose files on other games (from `docs/loose_files_other_games.md`)
+
+Evidence: `RE/11_file_io.md` (file I/O, signatures) and `RE/12_yyc_assets_and_code.md` (assets and
+code on YYC). All YYC results so far come from Dwarf Eats Mountain (task 10).
+
+49. **[bug] M: ImportLooseMod breaks sounds in audio groups.** It moves a replaced sound to the
+    default group, which stops a GM 2024.14 game at load ("An audio asset from the given audio
+    group with the given index could not be found"). Replace the entry inside `<group>.dat`
+    instead (`tools/audiogroup_dat.py` has the format), have LooseMods serve the patched group file
+    through the `ReadEntireFile` hook like data.win, and set `SOND.AudioLength` on 2024.6+
+    data.win formats. Fallback: a placeholder `SOND` that keeps the old (group, index). Check that
+    DELTARUNE's default-group sounds still work.
+50. **[feature] S: runner line in the LooseMods log; `code\` off on YYC.** In
+    `ModulePreinitialize`, read data.win's chunk list: no `CODE` chunk means YYC. Log runner kind,
+    the exe SHA-256 (truncated), PE `TimeDateStamp`/`SizeOfImage`, and "tested build" or
+    "untested build" from the table in `docs/loose_files_other_games.md`. The hash never turns a
+    feature off. On YYC, log that `code\` has no effect and skip the compile when a mod has only
+    code. Cross-check the kind with `IsYYCRunner` in `ModuleInitialize`.
+51. **[test] S: asset mods on DEM through LooseMods.** A `sprites\` mod and an added file, end to
+    end through the hooks (RE/12 only tested a pre-patched data.win; the added-file path was only
+    run on DELTARUNE). Also run the `mus\` path swap on DEM.
+52. **[feature] M: YYC event append/replace with loose GML.** Run linked code from the
+    `EVENT_OBJECT_CALL` callback, skipping the original for a replace. Script replacement with
+    linked code is task 42.
+53. **[feature] S: audio remap hook for live sound replacement.** Swap the sound argument of
+    `audio_play_sound*`, `audio_sound_length` and related built-ins for a replacement's handle,
+    so the editor's liveAssets can replace an embedded sound under its existing index
+    (RE/12 section 3).
+54. **[bug] S: DEM audio-group reads logged as `-> 0 bytes`.** LooseMods' log shows the
+    `audio*.dat` reads with size 0, probably because the caller passes a NULL `out_size`. Check
+    that an override of a group file still gets the right size (needed by 49).
+55. **[test] S: font replacement.** A `FONT`/`TPAG` patch on both runners, and
+    `font_replace_sprite[_ext]` at run time. DEM draws text through Scribble, so check its glyph
+    cache too.
 
 ## What goes upstream (proposed policy)
 
