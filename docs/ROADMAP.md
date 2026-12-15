@@ -556,6 +556,30 @@ code on YYC). All YYC results so far come from Dwarf Eats Mountain (task 10).
     `font_replace_sprite[_ext]` at run time. DEM draws text through Scribble, so check its glyph
     cache too.
 
+## 32-bit and older GameMaker runners (GMS 1.4, UNDERTALE)
+
+Goal: the modloader works on more GameMaker versions, not only 2.3+ x64. First target: UNDERTALE
+(GMS 1.4, 32-bit, bytecode 16). Scan and gaps: `RE/13_undertale_runner.md`, `tools/runner_scan.py`.
+Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df767427 (57) and t_b9edafc1 (58)
+-> t_5838c113 (59) -> t_aba806c5 (60) -> t_5456c1e1 (61) and t_7ee05d02 (62).
+
+56. **[research] M: runner families and the port's base.** Matrix of GM runner versions (1.4 x86,
+    GMS2 pre-2.3 x86/x64, 2.3+ x64 VM/YYC), the structures each of our layers depends on, which
+    installed games cover each family, and whether to port Aurie/YYToolkit to x86 or add a family
+    layer of our own. Output `docs/runner_families.md`; adjust 57-62.
+57. **[feature] M: 32-bit bootstrap proxy.** x86 `version.dll` from the same source, modules picked
+    by process architecture, x86 in the release zip and Linux CI (32-bit Wine smoke).
+58. **[feature] M: x86 and per-family resolvers.** `image_scan.hpp` x86 code references and function
+    bounds without `.pdata`; per-family anchor tables (1.4 sandbox wording, replacements for
+    "not in bundle" and the code-list string); same rules in the Python tools.
+59. **[feature] M: loose-file mods on GMS 1.4.** LooseMods x86, data.win handover (or `-game`),
+    bytecode-16 compile, sprites, sounds, loose `.ogg`; an UNDERTALE sample mod.
+60. **[feature] L: runtime layer on x86 / pre-2.3.** Built-ins, variables, instances, script hooks
+    and ModHost (plugins, mod-storage built-ins) on UNDERTALE.
+61. **[feature] M: runtime GML on bytecode 16.** `CompileAndRun` on UNDERTALE.
+62. **[feature] M: Runner Studio and an example mod on x86.** Read-only live inspector on 1.4 and a
+    small UNDERTALE cheat/example mod in the release.
+
 ## What goes upstream (proposed policy)
 
 Decided 2026-11-08: ModHost lives in this repo.
