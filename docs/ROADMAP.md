@@ -461,6 +461,14 @@ locations and code-entry evidence for each one.
       once; a new `dataDir` field and `GetConfigPath`/`GetDataDir` methods are appended.
     - **YYToolkit:** an `AddBuiltinFunction` goes to the fork only after the ModHost version is
       verified in game.
+    ~~**Framework part**~~ **done (2026-12-15, t_bd9dfca1):** ModHost 1.1 (`Storage`, `GmlBuiltins`,
+    `SandboxHook`), the compiler declarations (LooseModCompiler, runtime GML) and the `PluginInfo`
+    move with migration. Verified live: a GML snippet in `mods\StorageProbe` wrote, appended and read
+    back `mods\data\StorageProbe\logs\probe.txt`, round-tripped `mods\config\StorageProbe.ini`,
+    created a folder and got `""` for bad ids. This ran on DELTARUNE (VM, loose GML in the launcher
+    data.win) and Dwarf Eats Mountain (YYC, runtime GML through RunnerCompiler); HelloPlugin's old
+    `config.ini` was moved on DEM. Still open: the DialogueBacklog port (t_33d3cfc6) and the
+    YYToolkit `AddBuiltinFunction` upstream step.
 48. **[idea] M (optional, later): DialogueBacklog character portraits** next to speaker names.
 
 ## What goes upstream (proposed policy)

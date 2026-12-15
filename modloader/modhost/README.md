@@ -7,7 +7,7 @@ games. It works on both kinds of GameMaker game:
 
 It is an Aurie module. It reads a manifest per plugin, decides which plugins load and in which
 order, maps them with Aurie, and gives them a small interface (`include/modhost.hpp`):
-- their own folder and config path;
+- their own folder, config file and data folder (see "Mod storage" below);
 - a shared log;
 - the runner type.
 
@@ -16,8 +16,10 @@ order, maps them with Aurie, and gives them a small interface (`include/modhost.
   version.dll                       loader (modloader/)
   mods\aurie\AurieCore.dll, YYToolkit.dll, ModHost.dll
   mods\plugins\
-    HelloPlugin\plugin.ini, HelloPlugin.dll, config.ini
+    HelloPlugin\plugin.ini, HelloPlugin.dll
     SomeOtherMod\plugin.ini, ...
+  mods\config\example.hello.ini     HelloPlugin's settings (PluginInfo::configPath)
+  mods\data\example.hello\          anything else it saves (PluginInfo::dataDir)
   mods\modhost.log                  what loaded, what was skipped and why, plugin log lines
 ```
 
@@ -69,6 +71,34 @@ modhost::Log(Module, "%s %s on a %s runner", me->name, me->version,
 
 To hook scripts by name on either runner type, use `modloader/yyc_interop/include/script_hooks.hpp`.
 
+## Mod storage (ModHost 1.1)
+
+Settings and saved data live outside the plugin's folder, like BepInEx's `BepInEx\config\`. That
+way, updating or deleting a plugin never wipes them (`docs/mod_storage.md`).
+
+| API | Path | Created |
+|---|---|---|
+| `PluginInfo::configPath` | `mods\config\<id>.ini` | the folder at plugin load; the file by the plugin |
+| `PluginInfo::dataDir` | `mods\data\<id>\` (trailing `\`) | at plugin load |
+| `GetConfigPath(modId)`, `GetDataDir(modId)` | the same paths for any mod id, e.g. a GML mod's | the folder, on the call |
+
+- `dataDir`, `GetConfigPath` and `GetDataDir` are new in 1.1. Check `modhost::HasStorage(host)`
+  (`QueryVersion` 1.1 or later) before using them.
+- ModHost 1.0 used `<plugin folder>\config.ini`. At plugin load, ModHost moves that file to
+  `mods\config\<id>.ini` once and logs the move. If both files exist, the new one wins and the old
+  one is ignored (also logged).
+- A mod id is 1-64 characters of `[A-Za-z0-9._ -]`. It cannot start or end with a dot or space,
+  and it cannot be a Windows device name. A plugin whose id breaks these rules keeps `config.ini`
+  in its own folder and gets no `dataDir` (nullptr).
+- GML mods get the same folders through `modloader_config_path`, `modloader_data_dir` and
+  `modloader_log_dir`. ModHost registers these on both runner types (see "Mod storage" in
+  `../README.md`).
+
+The code is in three files:
+- `source/Storage.cpp`: the rules and folder creation, tested by `tests/storage.cpp`;
+- `source/GmlBuiltins.cpp`: the GML built-ins;
+- `source/SandboxHook.cpp`: the save-path detour that lets GML reach these folders.
+
 ## Timing
 
 ModHost loads plugins from its own `ModuleInitialize`. That runs after the game window exists and
@@ -83,7 +113,7 @@ hooking something in the game's first frames. Aurie gives modules in `mods\aurie
 
 ```
 modloader/modhost/build.sh          # build/ModHost.dll, build/HelloPlugin.dll (clang-cl, see docs/linux.md)
-modloader/modhost/build.sh test     # manifest/load-order tests, host C++ compiler
+modloader/modhost/build.sh test     # manifest/load-order and mod storage tests, host C++ compiler
 modloader\modhost\build.bat         # Windows, MSVC
 ```
 

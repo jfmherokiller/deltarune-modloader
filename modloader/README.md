@@ -43,6 +43,7 @@ DELTARUNE\
     modloader.log          written by the proxy and LooseMods ([loosemods] lines)
     native\ aurie\ plugins\ tools\   framework folders, not mods
     cache\                 loose-GML compile cache (safe to delete)
+    config\ data\          mod storage: settings and saved files (see "Mod storage")
     MyMod\
       chapter1_windows\lang\lang_en.json    ← replaces the game's file
       chapter2_windows\options.ini
@@ -342,6 +343,56 @@ v5 DLL (v5 "breaks all v4 mods"); they were deleted.
 * `include/gml_runtime.hpp` - compile and run GML source in the live game (VM and YYC) through
   one runtime per process that every plugin shares: one CLR, one link cache (see
   `gml_runtime/README.md`).
+
+## Mod storage
+
+A mod's settings and saved files go in two central folders, not in the mod's own folder. This
+works the way BepInEx does it, so updating or deleting a mod never wipes what it saved:
+
+```
+<game>\mods\config\<ModId>.ini        settings          (BepInEx: BepInEx\config\<GUID>.cfg)
+<game>\mods\data\<ModId>\             anything else     (no BepInEx equivalent; mods made their own)
+<game>\mods\data\<ModId>\logs\        logs, transcripts
+```
+
+- **config\\** holds one small INI per mod: what a user might edit, or copy to another install.
+- **data\\** holds whatever a mod produces: caches, transcripts, exported files, logs.
+
+ModHost (`mods\aurie\ModHost.dll`) provides both folders, on VM games (DELTARUNE) and YYC games
+alike. It adds three GML functions, which any loose GML or runtime-GML mod can call:
+
+| Function | Returns |
+|---|---|
+| `modloader_config_path(mod_id)` | `"<game>\mods\config\<mod_id>.ini"` |
+| `modloader_data_dir(mod_id)` | `"<game>\mods\data\<mod_id>\"` |
+| `modloader_log_dir(mod_id)` | `"<game>\mods\data\<mod_id>\logs\"` |
+
+Each function creates the folders it names. It returns `""` when the id is invalid or when
+ModHost could not open these folders to GML. Use the mod's folder name as `mod_id`; a valid id
+is 1-64 characters of `[A-Za-z0-9._ -]` with no `..`, slash or drive letter.
+
+GameMaker normally keeps GML file functions inside the save folder (`%LOCALAPPDATA%\<game>`,
+which under Proton is inside the Wine prefix). ModHost lets the normal file functions through for
+these two folders only: `file_text_*`, `ini_*`, `buffer_save`/`buffer_load`, `file_exists`,
+`directory_create` and `file_delete`. Every other path behaves as before.
+
+```gml
+var _cfg = modloader_config_path("MyMod");
+if (_cfg == "") _cfg = "mymod.ini";                   // no ModHost: save folder, as before
+ini_open(_cfg);
+var _lines = ini_read_real("ui", "lines", 40);
+ini_close();
+
+var _f = file_text_open_append(modloader_log_dir("MyMod") + "transcript.txt");
+file_text_write_string(_f, "hello"); file_text_writeln(_f);
+file_text_close(_f);
+```
+
+If a mod's code calls these functions in a VM game, ModHost must be installed. Without it, the
+game stops at load with "Unable to find function". The release always includes ModHost, and the
+compiler prints a warning when `mods\aurie\ModHost.dll` is missing. Native plugins get the same
+folders through `PluginInfo::configPath` / `dataDir` (`modhost/README.md`). The design and the
+runner details are in `docs/mod_storage.md`.
 
 ## Safety
 

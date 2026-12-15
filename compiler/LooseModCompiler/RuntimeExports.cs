@@ -88,6 +88,7 @@ public static unsafe class RuntimeExports
                 report.Append($"loaded {path} in {clock.ElapsedMilliseconds} ms; ");
                 clock.Restart();
             }
+            GmlObjectCompiler.ObjectCompiler.DefineModloaderBuiltins(loaded);
             var group = new CodeImportGroup(loaded) { AutoCreateAssets = false };
             group.QueueReplace(name, source);
             var result = group.Import(false);

@@ -201,8 +201,9 @@ namespace
 			if (fd.cFileName[0] == L'.' || fd.cFileName[0] == L'_') continue;
 			if (!_wcsicmp(fd.cFileName, L"native") || !_wcsicmp(fd.cFileName, L"aurie") ||
 				!_wcsicmp(fd.cFileName, L"plugins") || !_wcsicmp(fd.cFileName, L"tools") ||
-				!_wcsicmp(fd.cFileName, L"cache"))
-				continue;   // Aurie and ModHost folders, compiler, loose-GML cache
+				!_wcsicmp(fd.cFileName, L"cache") || !_wcsicmp(fd.cFileName, L"config") ||
+				!_wcsicmp(fd.cFileName, L"data"))
+				continue;   // Aurie and ModHost folders, compiler, loose-GML cache, mod storage
 			if (g_ModCount >= MAX_MODS) break;
 			wcsncpy(g_ModNames[g_ModCount++], fd.cFileName, MAX_PATH - 1);
 		} while (FindNextFileW(h, &fd));

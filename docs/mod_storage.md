@@ -18,8 +18,8 @@ runners:
 - Dwarf Eats Mountain v1.1.0, the YYC runner (`GMS2-Runner-Main`, 2024.x).
 
 Addresses are for those builds only. The implementation must find every routine by its unique
-string (see the table), never by address. Nothing was run live. The live write/read check on
-both games is part of t_bd9dfca1.
+string (see the table), never by address. The research was static only. The implementation
+(t_bd9dfca1, ModHost 1.1) was then verified live on both games; see "Verified" at the end.
 
 ## Summary of decisions
 
@@ -236,9 +236,9 @@ Why (b) and not (a), native write helpers:
 Reads need no extra hook. `file_text_open_read` tries the bundle (game folder) first, then
 `ReadEntireFile_Plain`, which goes through the hooked mapper. `ini_open` and `file_exists` use
 the hooked mapper as well. The read-side mapper (`0x1400921B0` on DR, which references the same
-allow list at `0x140693948`) is left alone. The live test in t_bd9dfca1 must still check each
-function on both runners: write, append, read back, `ini_open`/`ini_close` round trip,
-`file_exists`, `directory_create`.
+allow list at `0x140693948`) is left alone. The live test checked each function on both runners:
+write, append, read back, `ini_open`/`ini_close` round trip, `file_exists`, `directory_create`
+(see "Verified").
 
 **Fallback.** If the mapper is not found, or the hook fails, all three GML functions return `""`
 and ModHost logs once. A mod then writes relative names (`"" + "x.txt"`), which land in the save
@@ -353,3 +353,28 @@ Under the upstream policy in ROADMAP.md (generic, small, verified in a game), it
 
 Building it in the fork first would mean RE work on YYToolkit's staged init order, with no game
 verification behind it yet.
+
+## Verified (2026-12-15, t_bd9dfca1)
+
+The same GML probe ran on both games, with ModHost 1.1 in `mods\aurie\`. It used
+`mod_id = "StorageProbe"` and did the following:
+- wrote, appended to and read back `modloader_log_dir(id) + "probe.txt"`;
+- checked `file_exists`;
+- wrote an INI with `ini_open(modloader_config_path(id))`, then read it back;
+- created a folder with `directory_create(modloader_data_dir(id) + "sub")`;
+- called the functions with the ids `..`, `a/b` and `C:x`.
+
+| Game | Runner | How the probe ran | ModHost log | Result |
+|---|---|---|---|---|
+| DELTARUNE launcher | VM, Proton | loose GML (`obj_init_pc` Create append), compiled into data.win: `call.i` + `FUNC` entries | mapper `exe+0x92580`, `Function_Add` `exe+0x1BAA10`, `Register_AllBuiltinFunctions` `exe+0x1FFD90` | all checks passed |
+| Dwarf Eats Mountain | YYC, Wine | runtime GML (RunnerCompiler `link.txt`, compiled in-process) | mapper `exe+0x100B260`, `Function_Add` `exe+0x100BC80`, `Register_AllBuiltinFunctions` `exe+0xF93DB0` | all checks passed |
+
+On both games:
+- the files landed in `<game>\mods\data\StorageProbe\logs\` and
+  `<game>\mods\config\StorageProbe.ini`, not in the save area;
+- the read-back gave `line1|line2`, the INI gave 42, `file_exists` and `directory_exists` gave 1;
+- the three bad ids returned `""`.
+
+On DEM, HelloPlugin also ran with a 1.0-style `mods\plugins\HelloPlugin\config.ini`. ModHost
+moved that file to `mods\config\example.hello.ini`, the plugin read its greeting from the new
+path, and it wrote `mods\data\example.hello\last_run.txt`.

@@ -435,6 +435,14 @@ string NearestSound(string name)
     return bd <= Math.Max(2, name.Length / 5) ? best : null;
 }
 
+// ---------------------------------------------------------------- code: ModHost built-ins
+// modloader_config_path / modloader_data_dir / modloader_log_dir (docs/mod_storage.md) are
+// registered by ModHost at run time; declared here so calls compile to call.i. Only
+// LooseModCompiler has the list (GmlObject.cs); under UndertaleModCli they stay unknown names.
+#if DR_LOOSEMODCOMPILER
+GmlObjectCompiler.ObjectCompiler.DefineModloaderBuiltins(Data);
+#endif
+
 // ---------------------------------------------------------------- code: full replacements
 if (gml.Count > 0)
 {
@@ -697,6 +705,21 @@ string Reindent(string matched, string rep)
 }
 
 Console.WriteLine("[DR] import OK");
+
+#if DR_LOOSEMODCOMPILER
+// A VM data.win that calls a ModHost built-in exits at load ("Unable to find function") when
+// ModHost is not installed: <game>\mods\aurie\ModHost.dll, found above the mod roots.
+var usedBuiltins = GmlObjectCompiler.ObjectCompiler.UsedModloaderBuiltins(Data);
+if (usedBuiltins.Count > 0)
+{
+    string modHost = null;
+    for (var d = roots.Count > 0 ? new DirectoryInfo(roots[0]) : null; d != null && modHost == null; d = d.Parent)
+        if (Directory.Exists(Path.Combine(d.FullName, "aurie")))
+            modHost = Path.Combine(d.FullName, "aurie", "ModHost.dll");
+    if (modHost != null && !File.Exists(modHost))
+        Console.WriteLine($"[DR] WARN mod code calls {string.Join(", ", usedBuiltins)}, but {modHost} is missing: the game will stop at load with \"Unable to find function\". Install ModHost.");
+}
+#endif
 
 // ---------------------------------------------------------------- hand back to the loader
 string pipe = Environment.GetEnvironmentVariable("DR_OUT_PIPE");

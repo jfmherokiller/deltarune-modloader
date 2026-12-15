@@ -55,12 +55,42 @@ public static class ObjectCompiler
         ?? throw new MissingFieldException("UndertaleWriter.undertaleData");
 
     /// <summary>
+    /// GML built-ins that ModHost registers at run time (mod storage, docs/mod_storage.md): name and
+    /// argument count. The C++ half is kBuiltins in modloader/modhost/source/GmlBuiltins.cpp;
+    /// compiler/tests/test_modloader_builtins.py keeps the two lists equal.
+    /// </summary>
+    public static readonly (string Name, int Argc)[] ModloaderBuiltins =
+    {
+        ("modloader_config_path", 1),
+        ("modloader_data_dir", 1),
+        ("modloader_log_dir", 1),
+    };
+
+    /// <summary>
+    /// Declares <see cref="ModloaderBuiltins"/> in UTMT's built-in list, so calls to them compile to
+    /// call.i plus a FUNC entry (resolved by the runner at load) instead of a variable call (callv),
+    /// which fails at run time. Safe to call more than once.
+    /// </summary>
+    public static void DefineModloaderBuiltins(UndertaleData data)
+    {
+        data.BuiltinList ??= new BuiltinList(data);
+        foreach (var (name, argc) in ModloaderBuiltins)
+            data.BuiltinList.Functions.TryAdd(name, new FunctionInfo(name, argc));
+    }
+
+    /// <summary>The <see cref="ModloaderBuiltins"/> that compiled code in <paramref name="data"/> calls (FUNC entries).</summary>
+    public static List<string> UsedModloaderBuiltins(UndertaleData data) =>
+        ModloaderBuiltins.Select(b => b.Name).Where(n => data.Functions?.ByName(n) != null).ToList();
+
+    /// <summary>
     /// Makes <paramref name="data"/> usable as a compile context. A YYC data.win has no
     /// CODE/VARI/FUNC chunks, so empty ones are added, and every script function listed in SCPT
     /// (gml_Script_X) is declared as global function X so calls to it compile to call.i.
+    /// On both runner types the ModHost built-ins are declared (<see cref="DefineModloaderBuiltins"/>).
     /// </summary>
     public static void PrepareContext(UndertaleData data)
     {
+        DefineModloaderBuiltins(data);
         if (!data.IsYYC()) return;
         void Add(UndertaleChunk c) { data.FORM.Chunks[c.Name] = c; data.FORM.ChunksTypeDict[c.GetType()] = c; }
         Add(new UndertaleChunkCODE());
