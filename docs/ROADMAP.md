@@ -171,14 +171,45 @@ BepInEx sits on top of its runtime libraries.
    `DoCall`'s table entry) and in `VM_PopFrame` (exception unwinding). The normal loop is
    `0x1401D0550`; `0x1401D0160` runs only under the debugger. The recommended hook detours both
    handlers, reading the result at `*rax` after the original, plus a `VM_PopFrame` detour for
-   dropped frames. Implementation: not started.
-2. **[feature] M: native replacement of VM scripts.** On VM, run a C++ function instead of a
-   script, the counterpart of `yyc::Hook`. Possible routes:
-   - a stub `CScript` whose code is a one-instruction bytecode thunk calling a registered
-     built-in;
-   - a redirect to a script compiled at run time (task 4).
+   dropped frames. Implementation: `gm::AddPostHook` / `gm::RemovePostHook` (interface 1.1)
+   were committed together with task 2 (2026-12-15), because replacement builds on the same
+   detours. In ReplaceDemo's run, post-hooks paired 191,012 returns with 0 stale records; the
+   task's own acceptance run with `example/PostHookDemo.cpp` is still open.
+2. ~~**[feature] M: native replacement of VM scripts.**~~ Done (2026-12-15):
+   `gm::Replace(name, fn, user)` / `gm::Unreplace` and the `std::function` form
+   `gm::ReplaceWith` in `modloader/yyc_interop/include/script_hooks.hpp` (GmScriptHooks
+   interface 1.2), VM and YYC.
+   - **VM, bytecode callers:** the `VM_PushFrame` hook builds the frame as usual, then points
+     the `VMExec` at a one-instruction `ret.v` stub. The `ret` detour (task 1's) runs the C++
+     function with the frame's self/other/args, pushes its result and lets the original `ret`
+     pop the frame, so the runner itself keeps the stack balanced. Method calls get their bound
+     self.
+   - **VM, native callers** (`script_execute` from a built-in or a plugin's `CallBuiltin`,
+     built-ins calling methods): a detour on `VM::Exec` (`0x1401CFCF0`, the only function
+     referencing `"script = %s\n"`) writes the result slot and skips the interpreter.
+     YYToolkit's `CallGameScript` is YYC-only and does not reach VM scripts.
+   - **YYC:** the existing entry-detour thunks.
+   - **Rules:** observers always fire first and cannot cancel. A replacement handles a call
+     (returns true with its result) or declines it (false). Several replacements of one script
+     chain newest first; each decline passes the call to the next older one, then to the
+     body. Registering on an already replaced script logs a warning to
+     `mods/data/GmScriptHooks/logs/GmScriptHooks.log`. Post-hooks fire for replaced calls.
+   - **Verified** on the DELTARUNE launcher under Proton with `example/ReplaceDemo.cpp` and the
+     `example/ReplaceProbe` loose mod, over 900 frames:
+     - about 250,000 replaced calls from bytecode and 20,000 from native code;
+     - `get_version`, a recursive `rp_sum` through a replaced `rp_add`, and a bound struct
+       method;
+     - 9,000 declines to the body;
+     - an unreplace / replace cycle;
+     - 0 mismatches in GML;
+     - constant VM stack use at every sampled call site (no drift), 0 orphan stub frames.
 
-   `CallScript` on VM, through `script_execute`, belongs here too.
+     On YYC (Dwarf Eats Mountain under Wine, 600 frames):
+     - a replacement on `loc` that declines every call and a post-hook both ran 4,207 times;
+     - a constant replacement of `getPriestCount` answered `script_execute` from C++.
+
+     Not tested: the GML debugger loop. It dispatches `ret` through the same detour, so it
+     should work.
 3. **[feature] S: ModHost follow-ups.**
    - plugins that must load in Aurie's early-launch phase (today they stay in `mods/aurie`);
    - `MdUnmapImage` on request, for the editor;

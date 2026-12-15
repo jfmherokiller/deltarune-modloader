@@ -5,7 +5,7 @@ of the toolchain described in `docs/yyc_il2cpp.md`. All headers are header-only:
 
 | Header | Runner | What |
 |---|---|---|
-| `include/script_hooks.hpp` | VM and YYC | `gm::Observe` and `gm::Redirect` by name; picks the backend at run time |
+| `include/script_hooks.hpp` | VM and YYC | `gm::Observe`, `gm::Redirect`, `gm::AddPostHook` and `gm::Replace` by name; picks the backend at run time |
 | `include/yyc_interop.hpp` | YYC | registry of compiled scripts/events, `CallScript`, inline detours |
 | `include/vm_hooks.hpp` | VM | observers and redirects on the interpreter's script calls |
 
@@ -16,7 +16,58 @@ gm::Init(module, yytk);                  // once, on the game thread
 gm::Observe("scr_foo", fn, user);        // fn(const gm::CallInfo&, void*) before each call
 gm::Observe("", fn, user);               // every script call (VM only)
 gm::Redirect("scr_foo", "scr_bar");      // calls of scr_foo run scr_bar
+gm::AddPostHook("scr_foo", post, user);  // post(const gm::ScriptCall&, RValue& result, void*)
+gm::Replace("scr_foo", fn, user);        // bool fn(const gm::ScriptCall&, RValue& result, void*)
+gm::Unreplace("scr_foo", fn, user);
 ```
+
+### Native replacement (`gm::Replace`)
+
+A replacement runs instead of the script's body on every call, from bytecode and from native
+code (`script_execute` called by a built-in or by a plugin through `CallBuiltin`):
+
+```cpp
+// handles the call: sets result, returns true
+static bool Version(const gm::ScriptCall& call, RValue& result, void*)
+{
+    result = RValue("v23 C++");
+    return true;
+}
+gm::Replace("get_version", Version);
+
+// or with a lambda; the handle owns it
+auto* h = gm::ReplaceWith("rp_add", [](const gm::ScriptCall& c) {
+    return RValue(c.Arg(0)->ToDouble() + c.Arg(1)->ToDouble());
+});
+gm::Unreplace(h);                       // the body runs again from the next call
+```
+
+`ScriptCall` has `self`/`other` (a method's bound self), `argc` and `Arg(i)`.
+
+Order for one call:
+1. Observers. They always fire and cannot cancel.
+2. Replacements, newest first. Each one either handles the call (returns true) or declines it
+   (returns false); a declined call goes to the next older replacement.
+3. The body, only if every replacement declined.
+4. Post-hooks. They see the result, whether a replacement or the body produced it.
+
+When several mods replace the same script, all of them stay registered and are asked newest
+first. Registering on a script that already has a replacement logs a warning to
+`mods/data/GmScriptHooks/logs/GmScriptHooks.log`.
+
+To skip a call only sometimes, register a replacement that declines the calls it does not
+want. A redirect is applied before replacements.
+
+On VM, a replaced call from bytecode still gets a real frame. The hook points it at a
+one-instruction `ret.v` stub, and the `ret` detour pushes the C++ result. The runner then pops
+the frame and frees the locals and arguments itself, so the VM stack stays balanced.
+Native entries go through a detour on `VM::Exec`. Details: the `vm_hooks.hpp` header comment.
+
+`example/ReplaceDemo.cpp` (`ReplaceDemo.dll`) with the `example/ReplaceProbe` loose mod
+(copy it to `mods/ReplaceProbe/`) tests all of this on the DELTARUNE launcher. It uses these
+`replace_demo.ini` settings: `version=get_version`, `chain=rp_double`, `add=rp_add`,
+`triple=rp_triple`, `stress=20000`, `unreplace=500`. The option list is at the top of the
+source. Results are in `docs/ROADMAP.md`, framework task 2.
 
 `CallInfo` gives the script name, `self`, `other` and the argument count. `gm::Init` asks
 the built-in `code_is_compiled()` which runner it is in.
@@ -30,9 +81,9 @@ On both runners, a redirected call fires the replacement's observers.
 
 ### Limits
 
-- On VM, observers run before the callee starts. There is no after-call point: the callee
-  runs later in the same interpreter loop.
-- On VM, a redirect cannot change arguments or wrap the result.
+- On VM, observers run before the callee starts; post-hooks (`ret`/`exit` detours) see its end.
+- On VM, a redirect cannot change arguments; a replacement can (it reads `Arg(i)` and decides
+  the result).
 - On YYC, observe-all is not offered: it would mean detouring all of the game's compiled
   scripts.
 - For full pre/post control on YYC, use `yyc::Hook`.

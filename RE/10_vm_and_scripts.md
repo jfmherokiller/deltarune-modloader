@@ -516,6 +516,41 @@ The `VMExec` offsets (`+0x28`, `+0x38`, `+0x40`, `+0x48`, `+0x58`, `+0x70`, `+0x
 version-specific part. Check them against the `ret` handler's own loads on a new runner: they appear
 as `[r9+94h]` and `[rdi+58h]` right in its first instructions.
 
+## Native replacement: stub frame + `VM::Exec` detour — CONFIRMED live (2026-12-15)
+
+Implemented as `gm::Replace` (`modloader/yyc_interop/include/vm_hooks.hpp`, ROADMAP task 2).
+Static facts it relies on, all from the same `DELTARUNE.exe`:
+
+- **The loop re-reads the code fields after every handler.** `VM_Loop` (`0x1401D0550`) loads
+  the next handler from `vm->handlers[vm->handlerIndex]` (`+0xA0`/`+0x90`) right after the call
+  returns. Before each call it reads the instruction at `vm->bytecode + vm->pc`
+  (`+0x50`/`+0x8C`), advances `pc` and checks `pc < vm->codeLength` (`+0x98`). That is how a
+  call handler switches code: `VM_PushFrame` writes exactly these fields, plus `+0xA8`
+  (`pcToIndex`). `pc` starts at `CCode+0x9C`, the entry offset; a child script shares its
+  parent's buffer.
+- **After the push, `DoCall` touches only `vm+0x18` and `vm+0x28`**, the method's bound self
+  (`0x1401CC62E`). The fast `call.i` handler (`0x1401CF260`) returns `VM_PushFrame`'s result
+  as the new `sp` and does nothing else.
+- **The stub.** After the original push, the hook saves those six fields and points them at a
+  1-word buffer `9C050000` (`ret.v`). Its handler table entry is the `ret` handler's address,
+  which is detoured. The detour recognises the stub by `vm->bytecode`, runs the C++
+  function, writes the result to `sp - 16` (the callee's first push slot) and calls the
+  original `ret`. The debugger loop indexes `g_VMOpHandlers` by opcode, so it reaches the same
+  detour. If every replacement declines, the detour restores the six fields and returns `sp`
+  unchanged, and the loop continues at the callee's entry.
+- **`VM::Exec` (`0x1401CFCF0`) takes 9 arguments**, not 7: `(CCode*, self, other, RValue*
+  result, locals, argc, RValue* args, ?, ?)`. Callers write 9 stack slots (`0x1401BBDD7` in
+  `Code_Execute`, and `0x140005D27`, `0x140005F98`, `0x1400062DF`). It is the only function
+  that references `"script = %s\n"` (debug trace). It has four callers and is the single
+  native → VM entry, so one detour covers `script_execute` from built-ins, method calls made by
+  built-ins, and `Code_Execute`.
+- **YYToolkit's `CallGameScript` does not reach VM scripts.** It calls
+  `CScript::m_Functions->m_ScriptFunction`, which only YYC fills in. Use the built-in
+  `script_execute` through `CallBuiltin` instead.
+
+Live: about 250,000 replaced bytecode calls and 20,000 native calls on the launcher, with
+constant VM stack use per call site (see ROADMAP task 2).
+
 ## Not yet done / next steps
 - A real mod-loader would need to *load new bytecode from a loose file* rather than
   only redirecting between already-compiled in-`data.win` scripts — this test proves
