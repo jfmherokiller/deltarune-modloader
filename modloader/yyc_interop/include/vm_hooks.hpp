@@ -771,13 +771,19 @@ namespace yyc::vm
 	inline void* PushFrameAddress() { return detail::S().target; }
 	inline size_t ScriptCount() { return detail::S().byName.size(); }
 
-	// Accepts "gml_Script_foo" or a bare "foo".
+	// Accepts "gml_Script_foo" or a bare "foo". A bare name means the function: in GM 2.3+ a
+	// script file foo.gml that defines function foo() has two CScripts, "foo" (the file's
+	// top-level code, run once at game start) and "gml_Script_foo" (the function every call
+	// reaches), so "gml_Script_" + name is tried first. Exact runner names ("foo" for the
+	// file's code) still work when no such function exists.
 	inline CScript* Find(std::string_view name)
 	{
 		auto& m = detail::S().byName;
-		auto it = m.find(std::string(name));
-		if (it == m.end() && name.substr(0, 4) != "gml_")
+		auto it = m.end();
+		if (name.substr(0, 4) != "gml_")
 			it = m.find("gml_Script_" + std::string(name));
+		if (it == m.end())
+			it = m.find(std::string(name));
 		return it == m.end() ? nullptr : it->second;
 	}
 
@@ -807,14 +813,20 @@ namespace yyc::vm
 
 	// Runs `replacement` whenever `name` is called (same arguments, self and other).
 	// Observers of `replacement` then fire; observers of `name` do not. Redirects are not
-	// chained. An empty replacement removes the redirect.
+	// chained. An empty replacement removes the redirect. Redirecting an already redirected
+	// script to another target replaces the old redirect (last registration wins) and logs a
+	// warning.
 	inline Aurie::AurieStatus Redirect(std::string_view name, std::string_view replacement)
 	{
 		CScript* script = Find(name);
 		CScript* with = replacement.empty() ? nullptr : Find(replacement);
 		if (!script || (!replacement.empty() && !with))
 			return Aurie::AURIE_OBJECT_NOT_FOUND;
-		detail::S().watches[script].redirect = with;
+		CScript*& slot = detail::S().watches[script].redirect;
+		if (slot && with && slot != with)
+			detail::Warn("[GmScriptHooks] %s was already redirected to %s; the redirect to %s replaces it",
+				script->m_Name, slot->m_Name, with->m_Name);
+		slot = with;
 		return Aurie::AURIE_SUCCESS;
 	}
 

@@ -26,11 +26,11 @@
 // Logs to <game>\replace_demo.log; "demo done" marks the end.
 #include <script_hooks.hpp>
 #include <append_log.hpp>
+#include "demo_common.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 using namespace Aurie;
@@ -43,14 +43,7 @@ static std::wstring g_Ini;
 static uint64_t g_Frames = 0, g_ReportAt = 900, g_UnreplaceAt = 0;
 static bool g_Installed = false, g_Reported = false, g_Finished = false;
 
-static std::string Option(const wchar_t* key)
-{
-	wchar_t buf[512] = L"";
-	GetPrivateProfileStringW(L"demo", key, L"", buf, 512, g_Ini.c_str());
-	char out[512] = "";
-	WideCharToMultiByte(CP_UTF8, 0, buf, -1, out, sizeof(out), nullptr, nullptr);
-	return out;
-}
+static std::string Option(const wchar_t* key) { return demo::Option(g_Ini, key); }
 
 static void Log(const char* fmt, ...)
 {
@@ -80,37 +73,10 @@ static double Num(const gm::ScriptCall& call, int i)
 	return a && a->m_Kind != VALUE_UNDEFINED ? a->ToDouble() : 0;
 }
 
-// Stack use seen by replacements, per (script, depth): constant if calls leave no drift.
-struct StackTrack
+// Stack use seen by replacements at one call site: constant if calls leave no drift.
+struct StackTrack : demo::StackTrack
 {
-	int first = -1, last = -1, lo = 1 << 30, hi = -1;
-	uint64_t samples = 0;
-	std::set<int> distinct;
-	void Add(void* vm)
-	{
-		if (!vm)
-			return;
-		int v = yyc::vm::StackInUse(vm);
-		if (first < 0)
-			first = v;
-		last = v;
-		lo = (std::min)(lo, v);
-		hi = (std::max)(hi, v);
-		samples++;
-		if (distinct.size() < 64)
-			distinct.insert(v);
-	}
-	void Report(const char* what) const
-	{
-		if (!samples)
-		{
-			Log("  %s: no bytecode calls sampled", what);
-			return;
-		}
-		Log("  %s: VM stack in use over %llu bytecode calls: first %d, last %d, min %d, max %d, %zu distinct -> %s",
-			what, (unsigned long long)samples, first, last, lo, hi, distinct.size(),
-			first == last ? "no drift" : "CHECK");
-	}
+	void Report(const char* what) const { Log("  %s", Describe(what).c_str()); }
 };
 
 // --- version: ReplaceWith (std::function), post-hook on the replaced script -------------

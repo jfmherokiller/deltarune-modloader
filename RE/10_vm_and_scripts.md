@@ -316,8 +316,8 @@ Verified live on the DELTARUNE launcher with `modloader/yyc_interop/include/vm_h
 Static pass, 2026-11-19, on the shipped `DELTARUNE.exe` (SHA-256 `b882cc1879ad8f24c63fa6e4f47a8fef9a01065ee61ad6220beed9932b04e7ed`, the build every
 address in this file refers to). Evidence: Hex-Rays and disassembly of the functions below, from a
 scratch copy of `DELTARUNE.exe.i64` (`idat -A -S`, changes discarded); the byte patterns were checked
-for uniqueness against `.text` with pefile. Nothing here has been exercised live yet; the hook design
-in the last subsection is the plan for the implementation task (ROADMAP task 1).
+for uniqueness against `.text` with pefile. The hook design in the last subsection was the plan for
+ROADMAP task 1; it is now implemented and verified live (see "Implementation" below).
 
 ### Two interpreter loops, one opcode table
 
@@ -550,6 +550,32 @@ Static facts it relies on, all from the same `DELTARUNE.exe`:
 
 Live: about 250,000 replaced bytecode calls and 20,000 native calls on the launcher, with
 constant VM stack use per call site (see ROADMAP task 2).
+
+## Implementation: where the hooks live (2026-12-15)
+
+The findings in this file are implemented in `modloader/yyc_interop/include/`:
+
+| Finding | Code |
+|---|---|
+| `VM_PushFrame` (one hook sees every bytecode script call) | `vm_hooks.hpp`: `HkPushFrame`, `Observe`, `Redirect` |
+| Return / frame-pop path (`ret`, `exit`, `VM_PopFrame`) | `vm_hooks.hpp`: `HkRet`, `HkExit`, `HkPopFrame`, `AddPostHook` |
+| Stub frame + `VM::Exec` detour | `vm_hooks.hpp`: `EnterStub`, `HkExec`, `Replace` |
+| Runner choice and the shared hook set | `script_hooks.hpp`: `gm::Init`, the `GmScriptHooks` Aurie interface |
+
+Plugins use only `script_hooks.hpp` (`gm::Observe`, `gm::AddPostHook`, `gm::Replace`,
+`gm::Redirect`). Usage, call order and the rules for several mods on one script:
+`modloader/yyc_interop/README.md`, "Using pre-hooks, replacements and post-hooks together".
+Test mods: `example/PostHookDemo.cpp`, `example/ReplaceDemo.cpp` (launcher) and
+`example/CombinedHooksDemo.cpp` (all three together on Chapter 2 gameplay).
+
+**Script names.** In GM 2.3+ a script file `foo.gml` that defines `function foo()` gives two
+`CScript`s in the runner's list: `foo`, the file's top-level code (run once at game start), and
+`gml_Script_foo`, the function. `VM_PushFrame` receives the function's `CScript` for every call
+(`i_ex`, `stringsetloc`, … in Chapter 2: the two are neighbours in the list, `0x40` apart). A
+lookup that tries the bare name first gets the file's script and its hooks never fire, so
+`vm::Find` tries `gml_Script_<name>` first. Scripts whose file has another name (the launcher's
+`get_version`, the `rp_probe` fixture) have only the `gml_Script_` entry, which is why the
+launcher tests did not show this.
 
 ## Not yet done / next steps
 - A real mod-loader would need to *load new bytecode from a loose file* rather than

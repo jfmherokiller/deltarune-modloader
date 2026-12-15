@@ -341,8 +341,12 @@ v5 DLL (v5 "breaks all v4 mods"); they were deleted.
   `mods\plugins\<folder>\`, each described by a `plugin.ini`, in dependency order. It skips
   plugins made for the other runner type (VM/YYC) or for another game, and logs every decision
   to `mods\modhost.log`. See `modhost/README.md`.
-* `yyc_interop/include/script_hooks.hpp` - observe or redirect GML scripts by name. One API
-  covers both runner types (see `yyc_interop/README.md`).
+* `yyc_interop/include/script_hooks.hpp` - hook GML scripts by name from a C++ plugin: run
+  code before a call (`gm::Observe`), replace the body natively (`gm::Replace`), see or change
+  the result (`gm::AddPostHook`), or redirect a call (`gm::Redirect`). One API covers both
+  runner types; several plugins share one hook set. Call order and the rules for several mods
+  on one script: `yyc_interop/README.md`, "Using pre-hooks, replacements and post-hooks
+  together".
 * `include/gml_runtime.hpp` - compile and run GML source in the live game (VM and YYC) through
   one runtime per process that every plugin shares: one CLR, one link cache (see
   `gml_runtime/README.md`).

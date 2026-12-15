@@ -77,6 +77,92 @@ post-hooks with the same fixture: `log=get_version`, `replace=get_version=PostHo
 `CallInfo` gives the script name, `self`, `other` and the argument count. `gm::Init` asks
 the built-in `code_is_compiled()` which runner it is in.
 
+### Using pre-hooks, replacements and post-hooks together
+
+All three can sit on one script, from one plugin or from several:
+
+```cpp
+#include <script_hooks.hpp>
+
+static void Before(const gm::CallInfo& call, void*)              // 1. always runs
+{
+    // call.name, call.self, call.argc, call.depth (VM)
+}
+
+static bool Instead(const gm::ScriptCall& call, RValue& result, void*)   // 2. may handle it
+{
+    RValue* a = call.Arg(0);
+    if (!a || a->m_Kind != VALUE_REAL)
+        return false;                       // decline: the GML body runs
+    result = RValue(a->ToDouble() * 2);
+    return true;                            // handled: the body does not run
+}
+
+static void After(const gm::ScriptCall& call, RValue& result, void*)    // 3. sees either result
+{
+    if (result.m_Kind == VALUE_UNDEFINED)
+        result = RValue(0.0);               // assigning replaces what the caller receives
+}
+
+// once, on the game thread (e.g. the first EVENT_OBJECT_CALL)
+gm::Init(module, yytk);
+gm::Observe("scr_foo", Before);
+gm::Replace("scr_foo", Instead);
+gm::AddPostHook("scr_foo", After);
+```
+
+**Order for one call:** redirect (picks the script that runs) → observers (pre) →
+replacements, newest first → the GML body, only if every replacement declined → post-hooks.
+Pre- and post-hook of one call pair up under recursion; on VM both carry the same `depth`.
+
+**Names:** pass the function name (`"scr_foo"`) or the runner name (`"gml_Script_scr_foo"`). A
+bare name means the function. In GM 2.3+ a script file `scr_foo.gml` that defines
+`function scr_foo()` has two scripts: `scr_foo` (the file's top-level code, run once at start)
+and `gml_Script_scr_foo` (the function that calls reach). Before this rule, `gm::Observe("i_ex")`
+on DELTARUNE Chapter 2 hooked the file's code and never fired.
+
+**Several mods on one script:**
+
+| Mechanism | Several registrations | Who wins |
+|---|---|---|
+| `Observe` | all run, in registration order (plugin load order) | nobody: observers cannot cancel or change anything |
+| `AddPostHook` | all run, in registration order; VM post-hooks of every script (`""`) first | each sees the value left by the one before; the last assignment reaches the caller |
+| `Replace` | a chain, newest first | the first one that returns true; declines pass the call on, the body runs if all decline. Adding to an already replaced script logs a warning |
+| `Redirect` | one per script | the last registration replaces the earlier one, with a warning |
+
+Warnings go to `mods/data/GmScriptHooks/logs/GmScriptHooks.log` and OutputDebugString. To
+coexist, replace narrowly: decline every call you do not need to change, and prefer a
+post-hook when only the result has to change. The hooks are shared per process through the
+Aurie interface `GmScriptHooks` (interface 1.2); a plugin built against 1.2 gets
+`AURIE_NOT_IMPLEMENTED` from `AddPostHook`/`Replace` when an older plugin owns the hooks.
+
+**What each mechanism sees on VM:**
+- calls from bytecode: observers, replacements, post-hooks;
+- calls entered from native code (`script_execute` from a built-in or from a plugin's
+  `CallBuiltin`): only for a script that has a replacement. Its observers fire, then the
+  replacements; post-hooks fire if a replacement handled the call, not if the body ran. An
+  unreplaced script entered from native code fires nothing;
+- frames discarded by a GML exception: the pre-hook fired, the post-hook does not.
+
+### Example: `example/CombinedHooksDemo.cpp` (all three together)
+
+`CombinedHooksDemo.dll` exercises the three mechanisms together on DELTARUNE Chapter 2 during
+normal play. With the `example/CombinedProbe` loose mod (see its README) it registers:
+- pre + post on `stringsetloc`, `msgsetloc`, `scr_speaker` (dialogue), `scr_battle`,
+  `scr_damage`, `scr_heal` (battle), with a pairing check;
+- a native replacement of `i_ex` (the game's `x > 0 && instance_exists(x)`, called every
+  frame), plus an observer and a post-hook on it. Every 64th handled call re-enters `i_ex`
+  from C++ through `script_execute` while its own call is open; the re-entrant call declines,
+  so the GML body runs and its result is compared with the C++ one;
+- recursion: pre + post on the fixture's recursive `rp_sum`, and observer, replacement and
+  post-hook on `rp_add`, which it recurses through.
+
+It also checks at every frame boundary that no post-hook record is left pending, and logs
+frame times (`hooks=0` measures a baseline with nothing registered). Options are at the top
+of the source; results are in `docs/ROADMAP.md`, "Done (2026-12-15)".
+
+### Backends
+
 - **YYC backend.** Observers are detours on the compiled function, drawn from a pool of 64
   thunks. A redirect detours the script's entry to the replacement.
 - **VM backend.** One hook on the interpreter's frame-push routine. Observers then fire

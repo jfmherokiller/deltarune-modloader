@@ -15,6 +15,7 @@
 //                            under Proton, so it is the last step)
 // Logs to <game>\post_hook_demo.log; "demo done" marks the end.
 #include <script_hooks.hpp>
+#include "demo_common.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -34,26 +35,10 @@ static bool g_Installed = false, g_Reported = false, g_Finished = false;
 static uint64_t g_Logged = 0, g_Replaced = 0, g_SelfRemoveCalls = 0, g_NestEvents = 0;
 static std::string g_ReplaceValue;
 
-// Pairing check: every pre-hook pushes (name, depth); every post-hook must find its call on top.
-struct Open { const char* name; int depth; };
-struct Pairing
-{
-	std::vector<Open> open;
-	uint64_t calls = 0, returns = 0, mismatched = 0, unwound = 0;
-	int maxDepth = 0;
-	size_t maxOpen = 0;
-};
-static Pairing g_Nest, g_All;
+static demo::Pairing g_Nest, g_All;
 static std::unordered_map<const char*, uint64_t> g_AllNames;   // pairall: calls per script
 
-static std::string Option(const wchar_t* key)
-{
-	wchar_t buf[512] = L"";
-	GetPrivateProfileStringW(L"demo", key, L"", buf, 512, g_Ini.c_str());
-	char out[512] = "";
-	WideCharToMultiByte(CP_UTF8, 0, buf, -1, out, sizeof(out), nullptr, nullptr);
-	return out;
-}
+static std::string Option(const wchar_t* key) { return demo::Option(g_Ini, key); }
 
 static void Log(const char* fmt, ...)
 {
@@ -78,54 +63,16 @@ static std::string Show(const RValue& v)
 	return v.GetKindName();
 }
 
-static std::vector<std::string> Split(const std::string& s, char sep)
+// One pairing check; a mismatch is logged (first 10).
+static void PairPre(demo::Pairing& p, const gm::CallInfo& call) { p.Pre(call); }
+static bool PairPost(demo::Pairing& p, const gm::ReturnInfo& info)
 {
-	std::vector<std::string> out;
-	size_t start = 0;
-	while (start <= s.size())
-	{
-		size_t end = s.find(sep, start);
-		if (end == std::string::npos) end = s.size();
-		if (end > start) out.push_back(s.substr(start, end - start));
-		start = end + 1;
-	}
-	return out;
-}
-
-static void PairPre(Pairing& p, const gm::CallInfo& call)
-{
-	p.calls++;
-	// VM: a new call at depth d means every open call at depth >= d already ended without a
-	// post-hook (its frame was discarded by an exception unwind).
-	while (!p.open.empty() && p.open.back().depth >= call.depth && gm::GetRunner() == gm::Runner::VM)
-	{
-		p.open.pop_back();
-		p.unwound++;
-	}
-	p.open.push_back({ call.name, call.depth });
-	p.maxOpen = (std::max)(p.maxOpen, p.open.size());
-	p.maxDepth = (std::max)(p.maxDepth, call.depth);
-}
-
-// Returns false on a mismatch. Calls left open deeper than this return were discarded by an
-// exception unwind (pre-hook seen, no post-hook): those are counted, not treated as errors.
-static bool PairPost(Pairing& p, const gm::ReturnInfo& info)
-{
-	p.returns++;
-	while (!p.open.empty() && p.open.back().depth > info.depth && gm::GetRunner() == gm::Runner::VM)
-	{
-		p.open.pop_back();
-		p.unwound++;
-	}
-	if (p.open.empty() || p.open.back().depth != info.depth || strcmp(p.open.back().name, info.name))
-	{
-		if (++p.mismatched <= 10)
-			Log("PAIRING MISMATCH: return of %s depth %d, open top %s depth %d", info.name, info.depth,
-				p.open.empty() ? "-" : p.open.back().name, p.open.empty() ? -1 : p.open.back().depth);
-		return false;
-	}
-	p.open.pop_back();
-	return true;
+	if (p.Post(info))
+		return true;
+	if (p.mismatched <= 10)
+		Log("PAIRING MISMATCH: return of %s depth %d, open top %s depth %d", info.name, info.depth,
+			p.TopName(), p.TopDepth());
+	return false;
 }
 
 static void LogPost(const gm::ReturnInfo& info, RValue& result, void*)
@@ -218,7 +165,7 @@ static void Install()
 		Log("post-hook replace %s -> \"%s\": %s", spec.substr(0, eq).c_str(), g_ReplaceValue.c_str(),
 			AurieStatusToString(gm::AddPostHook(spec.substr(0, eq), ReplacePost)));
 	}
-	for (const std::string& n : Split(Option(L"nest"), ','))
+	for (const std::string& n : demo::Split(Option(L"nest"), ','))
 		Log("nest %s: observe %s, post-hook %s", n.c_str(), AurieStatusToString(gm::Observe(n, NestPre)),
 			AurieStatusToString(gm::AddPostHook(n, NestPost)));
 	if (Option(L"pairall") == "1")
@@ -230,7 +177,7 @@ static void Install()
 			AurieStatusToString(gm::AddPostHook(g_SelfRemove, SelfRemovePost)));
 }
 
-static void ReportPairing(const char* what, const Pairing& p)
+static void ReportPairing(const char* what, const demo::Pairing& p)
 {
 	Log("%s: %llu calls, %llu returns, %llu mismatched, %llu unwound, %zu still open, max depth %d, max open %zu",
 		what, (unsigned long long)p.calls, (unsigned long long)p.returns, (unsigned long long)p.mismatched,

@@ -174,6 +174,31 @@ BepInEx sits on top of its runtime libraries.
   Verified: on DELTARUNE under Proton, an override, an added file and loose GML all worked, and
   the second launch was a compile-cache hit. On Dwarf Eats Mountain under Wine, all parts
   resolved, and overrides of `options.ini` and `DEM_loc.json` showed in game.
+- **Script hooks together (framework tasks 1–2).** Pre-hooks, native replacement and post-hooks
+  were tested together on DELTARUNE Chapter 2 gameplay (Proton) with
+  `modloader/yyc_interop/example/CombinedHooksDemo.cpp` and the `example/CombinedProbe` loose mod.
+  - **Fix:** `vm::Find("name")` now looks up `gml_Script_name` before the bare name. In GM 2.3+
+    the script file `i_ex.gml` adds a second CScript named `i_ex` (the file's top-level code), so
+    hooks on real Chapter 2 scripts registered successfully but never fired. The launcher tests
+    had not shown it because `get_version` and the `rp_probe` fixture have no same-named file
+    (RE/10, "Implementation"). Redirecting an already redirected script now logs a warning
+    (the last registration still wins, on VM and YYC alike).
+  - **Verified, 2,700 frames with a save loaded, dialogue and one battle (encounter 56):**
+    - pre + post on `stringsetloc`, `msgsetloc`, `scr_battle` and `scr_damage` (90 calls) paired
+      6,284 calls with 0 mismatches;
+    - `i_ex`, natively replaced, with an observer and a post-hook: 26,907 calls handled and
+      2,929 declined to the body (instance refs). The post-hook saw the replacement's value in
+      every case, with 0 order errors. 420 re-entrant calls from inside the replacement
+      (`script_execute` → `VM::Exec`, declined) ran the GML body, and its result matched the
+      C++ one in all 420;
+    - recursive `rp_sum(10)` with an observed, replaced and post-hooked `rp_add` inside it:
+      56,826 calls paired to depth 11, 0 wrong results, constant VM stack at the fixed call site;
+    - no post-hook record pending at any frame boundary, 0 orphan stubs, 0 stale records;
+    - performance: about 30 µs per frame in the demo's hooks. The average frame time over
+      2,700 frames was 34.5 ms, and 34.6 ms with `hooks=0`.
+  - The user also played Chapter 2 with the demo installed (saves, dialogue, battles, a game
+    over) with no crash.
+  - The install and the save folder were restored afterwards and diffed clean.
 
 ## Framework tasks
 
@@ -229,6 +254,9 @@ BepInEx sits on top of its runtime libraries.
 
      Not tested: the GML debugger loop. It dispatches `ret` through the same detour, so it
      should work.
+
+   Tasks 1 and 2 together, on Chapter 2 gameplay: see "Done (2026-12-15)", "Script hooks
+   together".
 3. **[feature] S: ModHost follow-ups.**
    - plugins that must load in Aurie's early-launch phase (today they stay in `mods/aurie`);
    - `MdUnmapImage` on request, for the editor;

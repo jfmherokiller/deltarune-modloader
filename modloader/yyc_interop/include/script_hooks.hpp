@@ -9,6 +9,11 @@
 //   gm::RemovePostHook("scr_foo", post, user);
 //   gm::Replace("scr_foo", fn, user);           // C++ fn runs instead of scr_foo's body
 //   gm::Unreplace("scr_foo", fn, user);
+//   auto* h = gm::ReplaceWith("scr_foo", lambda); gm::Unreplace(h);   // std::function form
+//
+// Names: "scr_foo" means the function gml_Script_scr_foo (not the script file's top-level
+// code, which GM 2.3+ also lists as "scr_foo"); the full runner name works too.
+// Usage with code and the multi-mod rules: yyc_interop/README.md.
 //
 // Backends, chosen at run time from the GML built-in code_is_compiled():
 //   VM  - vm_hooks.hpp: one hook on the interpreter's frame-push routine; post-hooks and
@@ -34,15 +39,20 @@
 //   - Post-hooks fire for replaced calls too and see the replacement's result.
 //   - A redirect is applied before replacements; the replacements (and observers and
 //     post-hooks) of the script that actually runs apply.
+//   - A script has at most one redirect. A second Redirect of the same script to another
+//     target replaces the first (the last registration wins, as for loose files) and logs a
+//     warning to the same log.
+//   - Observers and post-hooks never conflict: every registration runs, in registration
+//     order (plugin load order), and each post-hook sees the value left by the one before.
 //
 // Scripts only (gml_Script_*). Object events go through Code_Execute on both runners and are
 // already covered by YYToolkit's EVENT_OBJECT_CALL.
 //
 // One set of hooks per process: the first plugin whose gm::Init runs installs the hooks and
 // publishes them as the Aurie interface "GmScriptHooks"; every later plugin's gm::Init finds
-// that interface and registers its observers, redirects and post-hooks there. Without this,
-// each plugin would hook the same routine again and the hooks would see each other's
-// redirects in load order. Interface 1.1 added post-hooks, 1.2 replacements; against an
+// that interface and registers its observers, redirects, post-hooks and replacements there.
+// Without this, each plugin would hook the same routine again and the hooks would see each
+// other's redirects in load order. Interface 1.1 added post-hooks, 1.2 replacements; against an
 // older owner (an older plugin loaded first) the newer calls return AURIE_NOT_IMPLEMENTED.
 #pragma once
 #include <yyc_interop.hpp>
@@ -198,10 +208,7 @@ namespace gm
 			out = &slot;
 			return Aurie::AURIE_SUCCESS;
 		}
-	}
 
-	namespace detail
-	{
 		inline Aurie::AurieStatus LocalObserve(std::string_view name, Observer fn, void* user)
 		{
 			detail::State& s = detail::S();
@@ -221,7 +228,8 @@ namespace gm
 		}
 
 		// On YYC a script that is redirected cannot also be observed, post-hooked or replaced
-		// (all are detours on its entry).
+		// (all are detours on its entry). A new redirect of an already redirected script
+		// replaces the old detour (last registration wins, with a warning), as on VM.
 		inline Aurie::AurieStatus LocalRedirect(std::string_view name, std::string_view replacement)
 		{
 			detail::State& s = detail::S();
@@ -238,6 +246,12 @@ namespace gm
 			const yyc::Function* with = detail::FindYycScript(replacement);
 			if (!with)
 				return Aurie::AURIE_OBJECT_NOT_FOUND;
+			if (AurieSuccess(Aurie::MmHookExists(s.module, id)))
+			{
+				yyc::vm::detail::Warn("[GmScriptHooks] %s was already redirected; the redirect to %s "
+					"replaces it", f->name, with->name);
+				Aurie::MmRemoveHook(s.module, id);
+			}
 			PVOID trampoline = nullptr;
 			return Aurie::MmCreateHook(s.module, id.c_str(), f->code, with->code, &trampoline);
 		}
