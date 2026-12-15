@@ -1,6 +1,30 @@
-# DELTARUNE mod loader + reverse-engineering notes
+# DELTARUNE Mod Loader (Chapters 1–5) — mods, cheat menu and modding tools
 
-Tools for modding the Steam release of **DELTARUNE** (GameMaker VM runner, x64, Windows).
+A free, open-source **mod loader for DELTARUNE** on Steam (Chapters 1–5, Windows and Linux/Proton).
+Install mods by dropping loose files into a `mods` folder: replaced **GML scripts, sprites, sounds
+and music** load at startup, with **no xdelta patches** and no changes to the game's `data.win` or
+`.exe`. It ships an in-game **cheat menu** (money incl. Chapter 5 Flowery/Pink Dollars, stats,
+items, instant battle win, flag editor), a dialogue backlog, a sprite inspector, a plugin host and
+a live inspector/editor. The same framework (Aurie + YYToolkit) also works on other **GameMaker**
+games, including YYC (native-compiled) ones.
+
+**Keywords:** DELTARUNE mods, DELTARUNE modding, how to install DELTARUNE mods, DELTARUNE cheats,
+DELTARUNE Chapter 5 mod, GameMaker mod loader, GML mods, UndertaleModTool alternative to xdelta,
+Aurie, YYToolkit, BepInEx-style plugin loader for GameMaker.
+
+## Features
+
+- **Loose-file mods:** override any game file; replace or patch GML code, sprites, sounds and streamed
+  music per chapter. Several mods stack, with a load order. Compiled results are cached, so later
+  launches are fast.
+- **No game edits:** `version.dll` is a thin bootstrap (like BepInEx's Doorstop). Delete it to uninstall.
+- **Example mods:** [CheatMenu](mods_examples/CheatMenu) (F7), [DialogueBacklog](mods_examples/DialogueBacklog)
+  (T), [SpriteInspector](mods_examples/SpriteInspector) (F9).
+- **For mod authors:** native plugins through ModHost, script hooks by name (VM and YYC), running GML
+  compiled at run time, and the Runner Studio editor with a live runtime inspector.
+- **Linux / Proton:** the loader, tools and editor run on Linux; see [`docs/linux.md`](docs/linux.md).
+
+## What's in the repo
 
 | Folder | What |
 |---|---|
@@ -9,7 +33,7 @@ Tools for modding the Steam release of **DELTARUNE** (GameMaker VM runner, x64, 
 | [`modloader/yytk_plugin/`](modloader/yytk_plugin) | Example YYToolkit v5 plugin that reads the room and globals live. |
 | [`modloader/yytk_probe/`](modloader/yytk_probe) | `YYTKProbe.dll`: game-independent self-test of the YYToolkit APIs an editor needs (PASS/FAIL to `yytk_probe.log`). |
 | [`modloader/tools/`](modloader/tools) | `ImportLooseMod.csx` (loose GML/patch/sprite/sound import), `export_sprites.bat` (copy original sprite frames into a mod), `xdelta_to_gml.py` (xdelta mod → loose GML) and `gml_to_patches.py` (full `.gml` → `.diff` patches). |
-| [`external/YYToolkit`](https://github.com/jfmherokiller/YYToolkit/tree/fix/vm-room-data-non-inlined) | Submodule: our YYToolkit fork (branch `deltarune`) = upstream `experimental` plus [#85](https://github.com/AurieFramework/YYToolkit/pull/85) (Room_Data on VM runners), [#83](https://github.com/AurieFramework/YYToolkit/pull/83) (EVENT_FRAME never fired) and [#86](https://github.com/AurieFramework/YYToolkit/pull/86) (GetInstanceMember crash on built-ins). |
+| [`external/YYToolkit`](https://github.com/jfmherokiller/YYToolkit/tree/deltarune) | Submodule: our YYToolkit fork (branch `deltarune`) = upstream `experimental` plus [#85](https://github.com/AurieFramework/YYToolkit/pull/85) (Room_Data on VM runners), [#83](https://github.com/AurieFramework/YYToolkit/pull/83) (EVENT_FRAME never fired) and [#86](https://github.com/AurieFramework/YYToolkit/pull/86) (GetInstanceMember crash on built-ins). |
 | [`RE/`](RE/00_README.md) | Reverse-engineering notes for `DELTARUNE.exe` (VM, `data.win` loader, instances, globals) and the Cheat Engine / PINCE stat trainers. |
 
 ## Example: CheatMenu
@@ -32,9 +56,13 @@ and drop them into your mod (see [Replacing a sprite](modloader/README.md#replac
 ## Install (players)
 
 1. Download the [latest release](https://github.com/jfmherokiller/deltarune-modloader/releases/latest) zip and extract it into the DELTARUNE folder, next to `DELTARUNE.exe`.
-2. For loose-GML mods, also extract [UndertaleModTool CLI 0.9.2.0](https://github.com/UnderminersTeam/UndertaleModTool/releases/tag/0.9.2.0)
-   (`UTMT_CLI_v0.9.2.0-Windows.zip`) into `mods\tools\utmt\`.
-3. Put each mod in `mods\<ModName>\`. See [`modloader/README.md`](modloader/README.md) for the layout.
+2. Put each mod in `mods\<ModName>\`. The bundled example mods are named `_CheatMenu` etc.; remove the
+   leading `_` to turn one on. See [`modloader/README.md`](modloader/README.md) for the layout.
+3. Loose GML is compiled by the bundled `mods\tools\compiler\LooseModCompiler.exe`. The
+   [UndertaleModTool CLI](https://github.com/UnderminersTeam/UndertaleModTool/releases/tag/0.9.2.0) in
+   `mods\tools\utmt\` is only a fallback.
+4. Linux / Steam (Proton): set the launch options to `WINEDLLOVERRIDES="version=n,b" %command%`
+   (details in [`docs/linux.md`](docs/linux.md)).
 
 To uninstall, delete `version.dll`.
 
