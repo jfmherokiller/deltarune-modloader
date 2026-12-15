@@ -177,9 +177,9 @@ BepInEx sits on top of its runtime libraries.
 
 ## Framework tasks
 
-1. **[feature] M: after-call hooks on VM.** `VM_PushFrame` only sees the call start. Seeing the
-   end needs the interpreter's `ret`/frame-pop path. With it, `gm::` could offer post-observers and result
-   replacement on VM, as `yyc::Hook` already does on YYC.
+1. ~~**[feature] M: after-call hooks on VM.**~~ Done (2026-12-15). `VM_PushFrame` only sees the
+   call start. Seeing the end needs the interpreter's `ret`/frame-pop path. With it, `gm::` could
+   offer post-observers and result replacement on VM, as `yyc::Hook` already does on YYC.
    **RE done (2026-11-19):** see `RE/10_vm_and_scripts.md`, "Return / frame-pop path". Frames
    pop in the `ret`/`exit` opcode handlers (`g_VMOpHandlers[0x1C]`/`[0x1D]`, found through
    `DoCall`'s table entry) and in `VM_PopFrame` (exception unwinding). The normal loop is
@@ -187,8 +187,13 @@ BepInEx sits on top of its runtime libraries.
    handlers, reading the result at `*rax` after the original, plus a `VM_PopFrame` detour for
    dropped frames. Implementation: `gm::AddPostHook` / `gm::RemovePostHook` (interface 1.1)
    were committed together with task 2 (2026-12-15), because replacement builds on the same
-   detours. In ReplaceDemo's run, post-hooks paired 191,012 returns with 0 stale records; the
-   task's own acceptance run with `example/PostHookDemo.cpp` is still open.
+   detours. Acceptance runs with `example/PostHookDemo.cpp` and the `example/ReplaceProbe`
+   fixture on the DELTARUNE launcher (Proton, 900 frames each): `get_version` post-hook ran
+   180,900 times, and replacing its result showed "PostHook v99" on screen with 0 caller
+   mismatches; recursive `rp_sum(10)` → `rp_add` paired 18,900 calls to depth 11 with 0
+   mismatches; pairall paired every script call (293k) with 0 pending/stale; a post-hook removed
+   itself mid-call; `exit` returns gave `undefined`; `rp_throw` frames discarded by a caught
+   exception (3,600) were dropped through `VM_PopFrame`, matching the unpaired calls exactly.
 2. ~~**[feature] M: native replacement of VM scripts.**~~ Done (2026-12-15):
    `gm::Replace(name, fn, user)` / `gm::Unreplace` and the `std::function` form
    `gm::ReplaceWith` in `modloader/yyc_interop/include/script_hooks.hpp` (GmScriptHooks

@@ -69,6 +69,11 @@ Native entries go through a detour on `VM::Exec`. Details: the `vm_hooks.hpp` he
 `triple=rp_triple`, `stress=20000`, `unreplace=500`. The option list is at the top of the
 source. Results are in `docs/ROADMAP.md`, framework task 2.
 
+`example/PostHookDemo.cpp` (`PostHookDemo.dll`, options in `post_hook_demo.ini`) tests
+post-hooks with the same fixture: `log=get_version`, `replace=get_version=PostHook v99`,
+`nest=rp_sum,rp_add` (recursion), `nest=rp_throw,rp_exit` (exception unwind and `exit`),
+`pairall=1`, `selfremove=rp_triple`. Results are in `docs/ROADMAP.md`, framework task 1.
+
 `CallInfo` gives the script name, `self`, `other` and the argument count. `gm::Init` asks
 the built-in `code_is_compiled()` which runner it is in.
 

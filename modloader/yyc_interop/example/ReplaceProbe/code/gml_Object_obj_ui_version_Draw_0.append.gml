@@ -21,6 +21,10 @@ for (var _i = 0; _i < 40; _i++)
         global.rp_double_bad++;
 }
 var _sum = rp_sum(10);
+// Abnormal exits (PostHookDemo nest=rp_throw,rp_exit): exception unwind and `exit`.
+try { rp_throw(3); } catch (_e) { }
+rp_exit(1);
+rp_exit(0);
 var _tri = 0;
 for (var _i = 0; _i < 50; _i++)
     _tri += global.rp_obj.triple(_i);

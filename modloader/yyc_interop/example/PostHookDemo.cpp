@@ -95,6 +95,13 @@ static std::vector<std::string> Split(const std::string& s, char sep)
 static void PairPre(Pairing& p, const gm::CallInfo& call)
 {
 	p.calls++;
+	// VM: a new call at depth d means every open call at depth >= d already ended without a
+	// post-hook (its frame was discarded by an exception unwind).
+	while (!p.open.empty() && p.open.back().depth >= call.depth && gm::GetRunner() == gm::Runner::VM)
+	{
+		p.open.pop_back();
+		p.unwound++;
+	}
 	p.open.push_back({ call.name, call.depth });
 	p.maxOpen = (std::max)(p.maxOpen, p.open.size());
 	p.maxDepth = (std::max)(p.maxDepth, call.depth);
