@@ -9,10 +9,55 @@ At startup the runner calls `Function_Add` once per built-in:
 void *Function_Add(const char *name, void *func, int argc);   // 0x1401BAA10
 ```
 
-It appends a 24-byte record `{ const char* name; void* func; int argc; /*pad*/ }` to a
-growable global table at `qword_1408C9E40` (count `dword_1408C9E48`, capacity
-`dword_1408C9E4C`, grown by 500 entries at a time). Source file:
+It appends a 24-byte `RFunction` record to the growable global table **`the_functions`**
+(`0x1408C9E40`; count **`the_numb`** at `0x1408C9E48`, capacity
+**`the_functions_capacity`** at `0x1408C9E4C`, grown by 500 entries at a time). Source file:
 `Code_Function.cpp`. `argc == -1` denotes a **variadic** builtin (46 of them).
+
+### The function table: `the_functions` (named 2026-12-16)
+
+The names follow YYToolkit (`the_functions` / `the_numb` in its Zeus scanner comments;
+record layout = `RFunctionStringRef` in `YYTK/Tool.hpp`). Dwarf Eats Mountain (2024.14
+runner) has the same layout at `0x141E8AC80` (see `docs/mod_storage.md`; no DEM IDB exists,
+so only the address is recorded).
+
+```c
+struct RFunction {             // 24 bytes; YYTK RFunctionStringRef
+  const char *m_Name;          // +0x00  pointer stored, not copied
+  TRoutine    m_Routine;       // +0x08  void(RValue* result, self, other, int argc, RValue* args)
+  int         m_ArgumentCount; // +0x10  -1 = variadic
+  int         m_UsageCount;    // +0x14  YYTK's name; no direct reader/writer found in DELTARUNE
+};
+RFunction *the_functions;      // 0x1408C9E40, heap array
+int the_numb;                  // 0x1408C9E48
+int the_functions_capacity;    // 0x1408C9E4C
+```
+
+A builtin's id is its index in this array (ids below 100000 are built-ins, 100000+ scripts,
+500000+ extension functions). Every consumer indexes the same array `Function_Add` appends
+to: all 24 code xrefs to `0x1408C9E40` were decompiled in IDA 9.1 (2026-12-16). The
+`m_UsageCount` result covers only code that addresses the table directly; a write through
+a copied record pointer (e.g. via `0x1408D02A8`) was not swept.
+
+| Address | Name | Use |
+|---|---|---|
+| `0x1401BAA10` | `Function_Add` | Appends; grows capacity by 500 via `GM_ReallocArray` |
+| `0x14019BB10` | `gml_script_execute` | `id <= 99999 && id < the_numb` → `the_functions[id].m_Routine(...)` |
+| `0x14019BC90` | `gml_script_execute_ext` | Same low-id branch |
+| `0x1401CC280` | `DoCall` (VM `call`; [RE/10](10_vm_and_scripts.md)) | `&the_functions[id]` → current-function global `0x1408D02A8`, then calls `m_Routine` |
+| `0x1401CF2C0`, `0x1401D7E70` | (unnamed) | Same call pattern: record → `0x1408D02A8`, call `m_Routine` |
+| `0x14019C000` | `gml_script_get_name` | `id <= 100000`: `the_functions[id].m_Name`; `"<unknown>"` past `the_numb` |
+| `0x1401BA8B0` | `Code_Function_Find` | `bool(const char* name, int* id)`: scripts, extensions (inlined), then a linear `strcmp` scan |
+| `0x1401BA990` | `Function_GetInfo` | `(id, &name, &func, &argc)` |
+| `0x1401BAB01`..`0x1401BAB25` | (no function defined in the IDB) | Argc for an id: `m_ArgumentCount`, `-1` for script ids, `-100` out of range |
+| `0x1401BAB30` | `Function_ReplaceByName` | `(name, func)`: finds the entry by name, overwrites `m_Routine` |
+| `0x1401BA9E0` | `Function_DeleteAll` | Frees the array, zeroes count and capacity |
+
+So `0x1408D02A8` (RE/03's "execution context" global) holds the `RFunction*` of the builtin
+being called, which is how `Func_GetName` reports the builtin's name.
+
+IDB names and types come from `tools/ida_name_function_table.py` (idempotent, keeps manual
+names, `key=0xEA` overrides for other runners).
 
 Built-ins are grouped into per-subsystem registration functions, e.g.
 `Register_TimeSource_Functions` (`0x140003640`) registers `time_source_create`,

@@ -81,7 +81,8 @@ the same script id, with zero changes to `data.win` itself.
 ```
 gml_script_execute / gml_script_execute_ext   (already-named GML builtins)
   ├─ script_id < ~100000 (builtin-function id space):
-  │    directly calls unk_1408C9E40[3*id + 1]  -- the Function_Add-style builtin table,
+  │    directly calls the_functions[id].m_Routine  -- the Function_Add builtin table
+  │    (RE/04, "The function table: the_functions"),
   │    NOT a GML script; script_execute() on a low id just calls a builtin by id.
   └─ script_id >= 100000 (GameMaker's user-script-asset id convention):
        Script_Exists(id)                        (0x1400BA7C0, renamed)
@@ -280,8 +281,11 @@ That string is printed when the flag at `0x1408CA00E` is set.
 - **Script ids 100000-500000:** `Script_GetById(id - 100000)` and then
   `VM_PushFrame(script, argc, sp, vm, 0)`.
 - **Ids above 500000:** extension functions.
-- **Ids below 100000:** built-ins, through the table `unk_1408C9E40` (24 bytes per entry,
-  function at +8).
+- **Ids below 100000:** built-ins: `the_functions[id].m_Routine` (24-byte `RFunction`
+  records, function at +8; see
+  [RE/04](04_builtin_functions.md#the-function-table-the_functions-named-2026-12-16)).
+  `DoCall` stores `&the_functions[id]` in the current-function global `0x1408D02A8` for the
+  duration of the call.
 - **Method calls (`callv`, kind `0x50000`):** `VM_PushFrame` again, with the method's
   `CScript` (`[[BoundArgs]]` are prepended).
 
@@ -585,9 +589,10 @@ launcher tests did not show this.
   chunk's inline fixup pass being the natural next drill-down for that).
 - Disambiguate `CCode`'s branch-dependent fields (`field_80`, `field_90`, `field_9C`)
   — would need per-branch (debug-build vs. normal) tracing to pin down exactly.
-- The `unk_1408C9E40` builtin-function dispatch table used by `script_execute`'s low
-  branch (script id < 100000) — likely already covered by the P4 builtin-variable work
-  (`07_globals_and_variable_storage.md`) via a different name; not cross-checked here.
+- ~~Identify the builtin-function dispatch table used by `script_execute`'s low branch~~
+  **Done 2026-12-16:** it is `the_functions` (`0x1408C9E40`), the same array `Function_Add`
+  appends to; checked in IDA 9.1 across all code xrefs. See
+  [RE/04](04_builtin_functions.md#the-function-table-the_functions-named-2026-12-16).
 - The per-instruction loop and the opcode handler table are now located (see "Return /
   frame-pop path"). Only `ret`/`exit` and the call handlers are named; the other 28 handlers
   are not individually identified.

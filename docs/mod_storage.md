@@ -46,7 +46,9 @@ void Function_Add(const char* name, TRoutine func, int argc);   // argc -1 = var
 
 The routine appends a 24-byte record `{name, func, argc}` to the global `the_functions` array.
 The array grows by 500 entries at a time.
-- DELTARUNE: array at `0x1408C9E40`, count at `+8`, capacity at `+0xC`.
+- DELTARUNE: `the_functions` at `0x1408C9E40`, count `the_numb` at `+8`, capacity
+  `the_functions_capacity` at `+0xC` (record layout and every consumer: RE/04, "The function
+  table").
 - DEM: array at `0x141E8AC80`, with the same layout.
 
 The two runners differ in two ways:
