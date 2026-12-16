@@ -66,8 +66,10 @@ public:
 // YYC (native) runners: generated C++ still stores instance variables and globals in the
 // runner's variable maps and built-ins in CInstance fields, which these routes write. Values a
 // compiled event already copied into C++ locals keep their old value until it re-reads them.
-// TODO(ROADMAP 13, t_a7e203cc): live verification on Dwarf Eats Mountain (YYC); if a build
-// inlines or caches a variable class, override Read/Write here rather than in the transport.
+// Live-verified on Dwarf Eats Mountain 1.1.0 (YYC, runner 2024.14, Wine; t_a7e203cc): globals,
+// instance members and builtins were read by the compiled game code on the next step (no
+// caching seen), so the shared route needs no override. If a build inlines or caches a
+// variable class, override Read/Write here rather than in the transport.
 class YycScalarBackend final : public GmlVariableBackend {
 public:
     const char* Name() const override { return "yyc/gml-variable"; }
@@ -125,6 +127,14 @@ void ScalarWriter::Apply(YYTKInterface* y, ScalarBackend* backend, const MutateR
     if (!backend->Read(y, target, q, r.after, error)) { r.code = "readback"; r.error = error; return; }
     r.hasAfter = true;
     r.matches = r.after.type == q.type && r.after.value == DisplayScalar(value);
+    if (!r.matches && q.builtin && value.type == ScalarType::Real) {
+        // CInstance stores x/y/image_*/speed... as float32, so the runner's setter narrows the
+        // double (live: image_alpha 0.9 -> 0.8999999761581421). That is the requested value, not
+        // a clamp; `after` still shows exactly what the game holds.
+        ScalarValue narrowed = value;
+        narrowed.real = static_cast<double>(static_cast<float>(value.real));
+        r.matches = r.after.type == q.type && r.after.value == DisplayScalar(narrowed);
+    }
     if (!r.matches) r.code = "readback";
 }
 // SEH stays in a frame without C++ destructors, as in InspectorSampler.

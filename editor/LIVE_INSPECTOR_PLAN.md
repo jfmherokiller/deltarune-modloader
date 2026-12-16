@@ -222,4 +222,81 @@ Synthetic (both backends share them): `editor/runtime/build.sh test` (or `build.
 | Backend | Status | Card |
 |---|---|---|
 | VM (DELTARUNE) | not yet live-verified | t_30fbe37e |
-| YYC (Dwarf Eats Mountain) | not yet live-verified | t_a7e203cc |
+| YYC (Dwarf Eats Mountain) | **live-verified 2026-12-15**: all in-scope cases pass except int32 (no int32 field exists in this game); one fix (float32 builtin readback) | t_a7e203cc |
+
+### YYC results: Dwarf Eats Mountain 1.1.0 (t_a7e203cc)
+
+Setup: runner 2024.14.4.268 (YYC) under Wine 11.23, default prefix; current loader
+`version.dll`; fork `YYToolkit.dll` built from `d83ab0e` (`tools/build_yytoolkit.sh`) and
+`RunnerEditor.dll` from this tree in `mods/aurie`. The installed `mods/` and `version.dll` were
+backed up first and restored afterwards (checksums matched). Telemetry: `runnerType:"yyc"`,
+`writeScalars:true`, `writeBuiltins:true`. Room `rGame`. Every write reported backend
+`yyc/gml-variable`. Values were driven through `editor/lib/runtime.cjs` (the code the editor's
+main process uses) and through the Runner Studio UI (Playwright against the real Electron app).
+
+**Game sees the writes.** The compiled game code read every written value on its next step.
+No cached or inlined copies showed up:
+
+- `oSys.gold` (instance real) 777 → 123456.5. The game's own income tracking then reported
+  `goldTotalIncome` 122679.5 (exactly the difference) and copied it into `gpm_gold_prev`.
+- `oSys.mountainHealth` → 0. The game killed the mountain: `oWords` popups spawned,
+  `mountainLevel` became 2, and the game generated a new `mountainName`.
+- `oKhazadGreathold.x` (builtin) 25 → 40 stayed put, and the runner's `xprevious` followed it
+  the next frame.
+
+| Case | Target | Result |
+|---|---|---|
+| real | instance dynamic `oSys.gold`, global `sparkle_budget_cap` (61.25) | applied, readback matches, persists |
+| bool | instance `oGUI.hb_show_numbers`, global `supporter_pack_force_unlocked` | applied, persists |
+| string (UTF-8) | instance `oSys.mountainName` = `YYC Test ✓ é`, global `fntTagDebug` | applied, exact bytes read back |
+| int64 | instance `UI.__logMessageLevel` = 9007199254740993 (2^53+1) | applied, exact |
+| int32 | — | **not testable**: no int32 global or member exists in this game (2,519 globals and 6 instances scanned). Covered only by the synthetic tests |
+| builtins | `x y depth visible image_index image_speed image_xscale image_yscale image_angle image_alpha image_blend speed direction hspeed vspeed` on `oMountain`/`oKhazadGreathold`/`oGround` | all applied. The runner's setter keeps coupled values consistent: `hspeed=2` after `direction=90` gave `speed=2, direction=0` |
+| game overwrite | `oMountain.x/y/image_angle` | applied, then the game resets them every step from `originalX`/`visualOffsetX`. A later refresh shows the game's value. This is game logic, as the plan expects |
+| read-only builtins | `persistent`, `image_number`, `bbox_left`, `xprevious`, `gravity`, `friction` | `readOnly`. On this runner `id`, `object_index`, `sprite_index` and `room` read as `reference`, which has no write grammar (the connection closes without a reply) |
+| non-scalars | arrays, structs, references, unset | marked read-only in pages. A raw write is refused (`stale`, or no reply for `array`) |
+
+Edge cases (the raw lines bypass the editor and hit the native guards directly):
+
+- **Invalid input:** the editor refuses `abc`, `NaN`, `Infinity`, `1e999`, an empty string,
+  ` 5`, int64 2^63 and `1.5`, bool `yes`, a 512-byte string, array types, and a global with
+  `builtin` source, all before sending. Sent raw, the runner returns `type` for `abc`, `nan`,
+  `0x10`, int64 overflow and bool `2`.
+- **Type mismatch** (e.g. a bool field written as `real`, a real as `string`/`int64`): the runner
+  returns `stale`, because the expected type no longer matches the field. Nothing is written.
+- **Stale:** a wrong expected value, and the ticking `oGUI.gameTimer`, return `stale`. The
+  animating `oMountain.image_index` was refused as stale during a normal restore.
+- **Lifetime:** an unknown ID (199999) returns `target`. An `oWords` instance (100009) destroyed
+  by the game after it was listed returns `target` for both builtin and dynamic writes. A wrong
+  object name returns `target`. A missing dynamic variable returns `target` and is **not**
+  created. A builtin name sent through the dynamic route returns `target`.
+- **Room / session:** a wrong room returns `room`. After the game restarted, Wine gave the new
+  process the **same Windows PID (32)**, and the old nonce was refused with `session`.
+- **Duplicate / rapid:** resending a request ID replays the first result (`duplicate:true`) and
+  never writes twice. A value written in between survived. 20 concurrent writes with the same
+  expected value gave 1 applied, 11 `stale` and 8 busy-reconciled-to-`notDelivered`. 30
+  sequential writes took ~600 ms, all applied. In the UI, three rapid Enter presses produced one
+  write.
+- **UI (Runner Studio, real Electron, YYC game):** Read-only until **Enable writes…**; the badge
+  reads `Writes enabled · YYC`. Global and instance edits show the readback; **Refresh fields**
+  shows the new value; conditional **Undo** restores it; invalid text gets `aria-invalid`;
+  builtin `id` is not editable. After a disconnect and reconnect the editor is read-only again.
+
+**Fixed (YYC run, applies to both backends):** builtin reals are float32 in `CInstance`, so
+`image_alpha = 0.9` read back `0.8999999761581421`, and the write was reported as "applied
+(readback differs)" as if the game had clamped it. `ScalarWriter` now counts a builtin
+readback equal to the float32-narrowed request as a match, and `after` still shows the exact
+stored value. A real clamp still reports `readback`. Synthetic test in `tests/scalar-write.cpp`;
+re-verified live (`0.9`, `1.1`, `30.3`, `12.34` all `matches:true`).
+
+**Open, not a write-path defect:** in this game, nonzero `hspeed`/`speed` never moved an
+instance, on any of six objects. The setter accepted the value and recomputed the coupled
+fields, and the runner stepped the instances (`xprevious` tracked `x`). The writes use the
+runner's own builtin setter, the same one compiled GML assignment uses, so the cause is
+probably DEM or the 2024.14 runner's motion handling, not the write route. It was not
+investigated further.
+
+**Testing hazard:** DEM autosaves every 5 minutes (`oSys.autosaveEnabled`). One autosave caught
+the test values, which were then repaired by hand in `savegame.json`. Before testing writes on
+a game, back up its save and turn off autosave (on DEM: write `oSys.autosaveEnabled=false`
+first). Killing the prefix (`wineserver -k`) skips the save-on-exit.

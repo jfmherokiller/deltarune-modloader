@@ -277,7 +277,9 @@ game's environment disables it, and telemetry then omits `writeScalars`.
   `GetInstanceObject` + `id` check + same object name); present value read and compared
   with the expected type **and** display text; writable metadata; strict parse of the new
   value for the field's own type (no type changes or coercion); write; readback on the same
-  turn. The reply carries `before`, `after`, `matches` (readback equals the request) and
+  turn. The reply carries `before`, `after`, `matches` (readback equals the request; for a
+  builtin `real`, also when it equals the request narrowed to float32, because CInstance stores
+  `x`, `y`, `image_*`, `speed`… as float, e.g. 0.9 reads back `0.8999999761581421`) and
   `code` (`session`, `room`, `target`, `stale`, `readOnly`, `type`, `route`, `runner`,
   `readback`, `fault`, `busy`, `expired`, `timeout`, `notFound`).
 * In scope: `real` (finite), `int32`, `int64` (exact), `bool`, `string` (UTF-8, at most 511

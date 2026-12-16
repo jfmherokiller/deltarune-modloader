@@ -17,7 +17,7 @@ struct Fake : YYTKInterface {
     CInstance global{0}, live{100001};
     std::map<std::string, RValue> globals, members, builtins;
     std::string room = "SYNTHETIC_room", object = "obj_SYNTHETIC";
-    bool dead = false, refuseSet = false, clamp = false, fault = false;
+    bool dead = false, refuseSet = false, clamp = false, fault = false, float32Builtins = false;
     int writes = 0;
     std::map<std::string, RValue>& Table(CInstance* p) { return p == &global ? globals : members; }
     AurieStatus GetGlobalInstance(CInstance** p) override { *p = &global; return AURIE_SUCCESS; }
@@ -33,7 +33,10 @@ struct Fake : YYTKInterface {
     }
     AurieStatus SetBuiltin(const char* name, CInstance* p, int, RValue& value) override {
         if (refuseSet || p != &live || !builtins.count(name)) return AURIE_ACCESS_DENIED;
-        ++writes; builtins[name] = value; return AURIE_SUCCESS;
+        ++writes; builtins[name] = value;
+        // CInstance keeps x/y/image_* as float32: the runner's setter narrows the double.
+        if (float32Builtins && value.m_Kind == VALUE_REAL) builtins[name].m_Real = static_cast<float>(value.m_Real);
+        return AURIE_SUCCESS;
     }
     AurieStatus GetInstanceMember(RValue instance, const char* name, RValue*& member) override {
         if (builtins.count(name)) return AURIE_ACCESS_DENIED;
@@ -171,6 +174,16 @@ int main() {
     // builtins: verified setter route only; structural builtins stay read-only
     r = writer.Handle(&f, RunnerType::VM, Write("b1", 100001, "x", "real", "12.5", "40", true));
     CHECK(r.matches && f.builtins["x"].m_Real == 40);
+    // float32 builtin storage (live on YYC, Dwarf Eats Mountain: image_alpha 0.9 reads back
+    // 0.8999999761581421) is the requested value, not a clamp; a real clamp still differs.
+    f.float32Builtins = true;
+    r = writer.Handle(&f, RunnerType::YYC, Write("b5", 100001, "x", "real", "40", "0.9", true));
+    CHECK(r.outcome == MutateOutcome::Applied && r.matches && r.code.empty() && r.after.value == "0.8999999761581421");
+    r = writer.Handle(&f, RunnerType::YYC, Write("b6", 100001, "x", "real", "0.8999999761581421", "40", true));
+    CHECK(r.matches && f.builtins["x"].m_Real == 40);
+    f.clamp = true; r = writer.Handle(&f, RunnerType::YYC, Write("i6", 100001, "speedcap", "real", "100", "0.9"));
+    CHECK(r.matches && r.after.value == "0.9"); // dynamic reals stay double: no narrowing allowance
+    f.clamp = false; f.float32Builtins = false;
     r = writer.Handle(&f, RunnerType::VM, Write("b2", 100001, "sprite_index", "real", "3", "4", true)); CHECK(r.code == "readOnly");
     f.refuseSet = true; r = writer.Handle(&f, RunnerType::VM, Write("b3", 100001, "x", "real", "40", "41", true)); CHECK(r.code == "route"); f.refuseSet = false;
     r = writer.Handle(&f, RunnerType::VM, Write("b4", 100001, "x", "real", "40", "41", false)); CHECK(r.code == "target"); // builtin is not a dynamic member
