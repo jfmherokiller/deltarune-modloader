@@ -35,11 +35,12 @@ static std::string Read(HANDLE h) {
     CHECK(text.size() <= InspectorMaxResponse);
     return text;
 }
-static std::shared_ptr<InspectJob> Take(InspectorBridge& b) {
+static std::shared_ptr<InspectJob> TakeAt(InspectorBridge& b, int line) {
     const auto end = GetTickCount64() + 500;
     do { auto j = b.Take(); if (j) return j; Sleep(1); } while (GetTickCount64() < end);
-    CHECK(false); return {};
+    fprintf(stderr, "FAIL line %d: no job taken\n", line); exit(1);
 }
+#define Wait(b) TakeAt(b, __LINE__)
 static InspectResponse Fixture(const InspectRequest& request) {
     InspectResponse r; r.request = request; r.pid = GetCurrentProcessId();
     r.sampledAt = EpochMilliseconds(); r.sampledTick = GetTickCount64();
@@ -60,12 +61,29 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--serve-synthetic") {
         std::atomic<bool> finish{false};
         std::thread sampler([&] { while (!finish) { if (auto job = b.Take()) b.Complete(job, Fixture(job->request)); Sleep(1); } });
+        // Mutate echo: proves the editor's encoder against the production parser. Not a writer.
+        InspectorBridge mutate(InspectorChannel::Mutate); CHECK(mutate.Start());
+        std::thread writer([&] { while (!finish) {
+            if (auto job = mutate.Take()) {
+                const auto& q = job->mutate;
+                MutateResponse r; r.op = q.op; r.pid = GetCurrentProcessId(); r.requestId = q.requestId; r.sampledAt = EpochMilliseconds();
+                r.runnerType = "vm"; r.room = q.room; r.hasRoom = true; r.backend = "SYNTHETIC/echo";
+                if (q.op == MutateOp::Session) { r.nonce = std::string(32, 'c'); r.writeScalars = r.writeBuiltins = true; }
+                else {
+                    r.outcome = MutateOutcome::Applied; r.matches = true;
+                    r.hasBefore = r.hasAfter = true; r.before.type = r.after.type = q.type;
+                    r.before.value = q.expected; r.after.value = q.name + "|" + q.object + "|" + (q.builtin ? "builtin" : "dynamic") + "|" + std::to_string(q.target) + "|" + q.value;
+                }
+                mutate.Complete(job, EncodeMutateResponse(r));
+            }
+            Sleep(1);
+        } });
         TcpRelay relay;
         const bool relayed = RunningUnderWine() && relay.Start();
         printf("SYNTHETIC_INSPECTOR_READY pid=%lu relay=%d - fixture only, NOT a game\n", GetCurrentProcessId(), relayed ? 1 : 0); fflush(stdout);
         char command[16]{}; fgets(command, sizeof(command), stdin);
         if (relayed) CHECK(relay.Stop());
-        finish = true; sampler.join(); CHECK(b.Stop()); return 0;
+        finish = true; sampler.join(); writer.join(); CHECK(mutate.Stop()); CHECK(b.Stop()); return 0;
     }
     HANDLE c = Connect();
     PSECURITY_DESCRIPTOR descriptor=nullptr; PACL acl=nullptr;
@@ -80,7 +98,7 @@ int main(int argc, char** argv) {
     CHECK(EqualSid(&ace->SidStart,reinterpret_cast<TOKEN_USER*>(tokenData.data())->User.Sid));
     LocalFree(descriptor); CloseHandle(token);
     Send(c, "instance 42 "); Sleep(10); CHECK(!b.Take()); Send(c, "0\n");
-    auto job = Take(b);
+    auto job = Wait(b);
     CHECK(job->request.target == 42 && job->request.kind == InspectKind::Instance);
     CHECK(!b.Take());
     b.Complete(job, Fixture(job->request));
@@ -95,16 +113,16 @@ int main(int argc, char** argv) {
     CHECK(text.find("\"error\":\"Inspector request expired\"") != std::string::npos);
     CHECK(text.find("\"items\":[],\"hasMore\":false") != std::string::npos); CloseHandle(c);
     // A timed-out dispatched job blocks new dispatch until completed; no stack lifetime hazards.
-    c = Connect(); Send(c,"globals 0\n"); job = Take(b); Sleep(750); Read(c); CloseHandle(c);
+    c = Connect(); Send(c,"globals 0\n"); job = Wait(b); Sleep(750); Read(c); CloseHandle(c);
     c = Connect(); Send(c,"instances 0\n"); text = Read(c);
     CHECK(text.find("Inspector busy") != std::string::npos); CHECK(!b.Take()); CloseHandle(c);
     b.Complete(job, Fixture(job->request));
-    c = Connect(); Send(c,"instances 0\n"); job = Take(b); b.Complete(job,Fixture(job->request));
+    c = Connect(); Send(c,"instances 0\n"); job = Wait(b); b.Complete(job,Fixture(job->request));
     text = Read(c); CHECK(text.find("obj_SYNTHETIC") != std::string::npos); CloseHandle(c);
     // Closing a queued request cancels it before a later callback.
     c = Connect(); Send(c,"globals 0\n"); Sleep(10); CloseHandle(c); Sleep(40); CHECK(!b.Take());
     // A nonreading peer and a large response cannot stall shutdown.
-    c = Connect(); Send(c,"globals 0\n"); job=Take(b);
+    c = Connect(); Send(c,"globals 0\n"); job=Wait(b);
     auto large=Fixture(job->request); large.items.clear();
     for(int i=0;i<64;++i) large.items.push_back({std::to_string(i),"string",std::string(512,'x')});
     b.Complete(job,std::move(large)); Sleep(10);
@@ -115,7 +133,7 @@ int main(int argc, char** argv) {
     }
     InspectorBridge slow; CHECK(slow.Start()); c = Connect(); Send(c,"globals ");
     const auto start = GetTickCount64(); CHECK(slow.Stop()); CHECK(GetTickCount64()-start < 1500); CloseHandle(c);
-    InspectorBridge parked; CHECK(parked.Start()); c = Connect(); Send(c,"globals 0\n"); job = Take(parked);
+    InspectorBridge parked; CHECK(parked.Start()); c = Connect(); Send(c,"globals 0\n"); job = Wait(parked);
     CHECK(parked.Stop()); parked.Complete(job,Fixture(job->request)); CloseHandle(c);
     // Cheat Engine pipe: separate name, address-bearing jobs, uint32 length-prefixed frame.
     {
@@ -125,7 +143,7 @@ int main(int argc, char** argv) {
         CHECK(ceName != InspectorPipeName(GetCurrentProcessId()));
         HANDLE h = CreateFileW(ceName.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         CHECK(h != INVALID_HANDLE_VALUE);
-        Send(h,"globals 0\n"); auto cj = Take(ce); CHECK(cj->request.addresses); CHECK(!editor.Take());
+        Send(h,"globals 0\n"); auto cj = Wait(ce); CHECK(cj->request.addresses); CHECK(!editor.Take());
         auto fixture = Fixture(cj->request); fixture.items[0].address = 0xABCDEF; ce.Complete(cj, fixture);
         uint32_t length = 0; DWORD got = 0;
         CHECK(ReadFile(h,&length,4,&got,nullptr) && got == 4 && length > 0 && length <= InspectorMaxResponse);
@@ -134,6 +152,39 @@ int main(int argc, char** argv) {
         CHECK(at == length && body.back() == '\n');
         CHECK(body.find("\"addresses\":true") != std::string::npos && body.find("0xABCDEF") != std::string::npos);
         CloseHandle(h); CHECK(ce.Stop()); CHECK(editor.Stop());
+    }
+    // Mutate pipe (ROADMAP 13): separate name, larger bounded lines, parsed before queueing,
+    // and an honest outcome when the transport gives up.
+    {
+        InspectorBridge editor; CHECK(editor.Start());
+        InspectorBridge mutate(InspectorChannel::Mutate); CHECK(mutate.Start());
+        const auto name = MutatePipeName(GetCurrentProcessId());
+        CHECK(name != InspectorPipeName(GetCurrentProcessId()) && name != CheatEnginePipeName(GetCurrentProcessId()));
+        auto open = [&] {
+            const auto end = GetTickCount64() + 2000;
+            do {
+                HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+                if (h != INVALID_HANDLE_VALUE) return h;
+                Sleep(2);
+            } while (GetTickCount64() < end);
+            CHECK(false); return INVALID_HANDLE_VALUE;
+        };
+        const std::string nonce(32, 'a');
+        const std::string write = "write " + nonce + " req-1 =room global = dynamic =" + std::string(250, 'n') + " real =1 =2\n";
+        HANDLE h = open(); Send(h, write); auto mj = Wait(mutate);
+        CHECK(mj->mutate.op == MutateOp::Write && mj->mutate.name.size() == 250 && mj->mutate.requestId == "req-1" && !editor.Take());
+        mutate.Complete(mj, std::string("{\"protocol\":3,\"op\":\"write\"}\n"));
+        CHECK(Read(h) == "{\"protocol\":3,\"op\":\"write\"}\n"); CloseHandle(h);
+        for (const std::string& bad : {std::string("globals 0\n"), std::string("session extra\n"), std::string("write ") + nonce + " r =room global = dynamic =x array =1 =2\n",
+                std::string(MutateMaxRequest + 1, 'a'), std::string("session\nsession\n")}) {
+            h = open(); Send(h, bad); CHECK(Read(h).empty()); CHECK(!mutate.Take()); CloseHandle(h);
+        }
+        h = open(); Send(h, "status " + nonce + " req-2\n"); Sleep(750); CHECK(!mutate.Take());
+        auto text = Read(h); CHECK(text.find("\"outcome\":\"rejected\"") != std::string::npos && text.find("\"code\":\"expired\"") != std::string::npos); CloseHandle(h);
+        h = open(); Send(h, write); mj = Wait(mutate); Sleep(750);
+        text = Read(h); CHECK(text.find("\"outcome\":\"unknown\"") != std::string::npos && text.find("\"code\":\"timeout\"") != std::string::npos); CloseHandle(h);
+        mutate.Complete(mj, std::string("late\n")); // late completion after the deadline is dropped safely
+        CHECK(mutate.Stop()); CHECK(editor.Stop());
     }
     // Wine/Proton loopback relay: token, channel and single-line checks happen before any pipe work.
     if (RunningUnderWine()) {
@@ -153,7 +204,7 @@ int main(int argc, char** argv) {
             CHECK(connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0);
             CHECK(send(s, text.data(), static_cast<int>(text.size()), 0) == static_cast<int>(text.size()));
             std::thread worker;
-            if (serve) worker = std::thread([&] { auto j = Take(editor); editor.Complete(j, Fixture(j->request)); });
+            if (serve) worker = std::thread([&] { auto j = Wait(editor); editor.Complete(j, Fixture(j->request)); });
             std::string out; char buf[8192]; int n;
             while ((n = recv(s, buf, sizeof(buf), 0)) > 0) out.append(buf, n);
             if (worker.joinable()) worker.join();
@@ -167,9 +218,23 @@ int main(int argc, char** argv) {
         CHECK(exchange(head + " inspect\nglobals 0\ninstances 0\n", false).empty()); CHECK(!editor.Take());
         CHECK(exchange(head + " cheatengine\nglobals 0\n", false).empty()); CHECK(!editor.Take());
         CHECK(exchange(head + " snapshot\n", false).empty()); // no telemetry pipe in this process
+        {   // mutate channel: a request longer than an inspect line is forwarded intact
+            InspectorBridge mutate(InspectorChannel::Mutate); CHECK(mutate.Start());
+            const std::string line = "write " + std::string(32, 'b') + " r1 =room global = dynamic =" + std::string(200, 'v') + " int64 =1 =2\n";
+            SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); CHECK(s != INVALID_SOCKET);
+            sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons(relay.Port());
+            CHECK(connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0);
+            const std::string all = head + " mutate\n" + line;
+            CHECK(send(s, all.data(), static_cast<int>(all.size()), 0) == static_cast<int>(all.size()));
+            auto j = Wait(mutate); CHECK(j->mutate.name.size() == 200 && j->mutate.type == "int64");
+            mutate.Complete(j, std::string("{\"protocol\":3}\n"));
+            std::string out; char buf[512]; int n;
+            while ((n = recv(s, buf, sizeof(buf), 0)) > 0) out.append(buf, n);
+            closesocket(s); CHECK(out == "{\"protocol\":3}\n"); CHECK(mutate.Stop());
+        }
         CHECK(relay.Stop()); CHECK(GetFileAttributesW(registry.c_str()) == INVALID_FILE_ATTRIBUTES);
         CHECK(editor.Stop());
         puts("SYNTHETIC Wine relay tests passed: token, channel, single request line, registry lifetime");
     }
-    puts("SYNTHETIC inspector transport tests passed: fragmented/invalid/oversized frames, expiry, single-flight, recovery, cancellation");
+    puts("SYNTHETIC inspector transport tests passed: fragmented/invalid/oversized frames, expiry, single-flight, recovery, cancellation, mutate channel outcomes");
 }

@@ -108,7 +108,8 @@ static std::string Encode(const Snapshot& value) {
         ",\"ageMs\":" + std::to_string(age) +
         ",\"runnerType\":\"" + std::string(value.runnerType == RunnerType::VM ? "vm" :
             value.runnerType == RunnerType::YYC ? "yyc" : "unknown") + "\",\"capabilities\":{\"inspect\":true,\"liveCode\":false,\"liveAssets\":false" +
-        (value.inspectVariables ? ",\"inspectVariables\":true" : "") + "}}\n";
+        (value.inspectVariables ? ",\"inspectVariables\":true" : "") +
+        (value.writeScalars ? ",\"writeScalars\":true,\"writeBuiltins\":true" : "") + "}}\n";
     return json.size() <= MaxMessageBytes ? json : std::string{};
 }
 // All pending I/O belongs to this worker; cancellation and completion are handled

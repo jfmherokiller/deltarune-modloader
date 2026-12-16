@@ -1,4 +1,4 @@
-/* Central, read-only runtime workspace. Authoring panes keep their own layout. */
+/* Central runtime workspace (read-only unless writes are enabled). Authoring panes keep their own layout. */
 #file-workspace{display:flex;flex-direction:column;flex:1;min-height:0}
 .workspace-heading,.workspace-switch{flex-shrink:0}
 .workspace-switch{display:flex;gap:3px;padding:4px 7px;background:#292c32;border-bottom:1px solid var(--border)}
@@ -42,6 +42,28 @@
 .runtime-value{color:#e1d3b3}
 #runtime-more-fields,#runtime-more-instances{margin-top:9px;flex-shrink:0}
 #runtime-explorer .runtime-error{color:#f0ad9b}
+/* Tier B scalar edits (ROADMAP 13) */
+.explorer-write-controls{display:flex;align-items:center;gap:8px}
+.explorer-write-controls button{border:1px solid #6d5b3e;background:#3d3628;font-size:11px}
+.readonly-badge.writes-enabled{border-color:#9a7a3e;background:#4a3d22;color:#f0d39a}
+#runtime-fields td.editable{cursor:text;text-decoration:underline dotted #8a8f7a;text-underline-offset:3px}
+#runtime-fields td.editable:hover,#runtime-fields td.editable:focus-visible{background:#353b2f;outline:1px solid var(--accent);outline-offset:-1px}
+#runtime-fields td input{width:100%;font:inherit;padding:2px 4px}
+#runtime-fields td.runtime-edit-invalid input{border-color:#c0705c;background:#3a2724}
+#runtime-fields tr.write-written td:last-child{color:#b2d191}
+#runtime-fields tr.write-readback td:last-child{color:#e7c47a}
+#runtime-fields tr.write-stale td:last-child,#runtime-fields tr.write-error td:last-child,#runtime-fields tr.write-unknown td:last-child{color:#f0ad9b}
+#runtime-write-status{font-size:11px;margin:0 0 8px;padding:6px 8px;border-left:2px solid #6b7480;background:#2a2e34;line-height:1.5;overflow-wrap:anywhere;flex-shrink:0}
+#runtime-write-status.runtime-write-success{border-color:var(--accent);color:#cfe3bf}
+#runtime-write-status.runtime-write-warning{border-color:#d0a04a;color:#f0d39a}
+#runtime-write-status.runtime-write-error{border-color:#c0705c;color:#f0ad9b}
+#runtime-history{margin-top:10px;flex-shrink:0;max-height:160px;overflow:auto}
+#runtime-history h2{color:#d6e4cc;font-size:12px;margin-bottom:4px}
+#runtime-history ol{margin:0;padding-left:20px;font:11px/1.6 Consolas,monospace}
+#runtime-history li{overflow-wrap:anywhere}
+#runtime-history li button{margin-left:8px;padding:1px 8px;border:1px solid #535b4d;font-size:10px}
+#runtime-history li.history-rejected,#runtime-history li.history-unknown{color:#f0ad9b}
+#runtime-write-dialog p{line-height:1.6}
 #runtime-explorer .explorer-footer{display:block;height:auto;padding:10px 16px;background:#2b3036;border-top:1px solid #41464e;font-size:10px;line-height:1.5;flex-shrink:0;color:var(--muted)}
 .explorer-footer p{margin:4px 0 0}
 #runtime-sample-age{color:#c0d2b2;overflow-wrap:anywhere}

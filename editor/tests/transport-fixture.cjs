@@ -22,6 +22,7 @@ if (!WINDOWS) {
 const PIPES = {
   snapshot: pid => `\\\\.\\pipe\\RunnerEditor-${pid}`,
   inspect: pid => `\\\\.\\pipe\\RunnerInspector-${pid}`,
+  mutate: pid => `\\\\.\\pipe\\RunnerMutate-${pid}`,
 };
 const listen = (server, target) => new Promise((resolve, reject) => server.once('error', reject).listen(target, resolve));
 const close = server => new Promise(resolve => server.listening ? server.close(resolve) : resolve());
@@ -40,7 +41,7 @@ async function relayFor(pid) {
       const newline = head.indexOf(10);
       if (newline < 0) { if (head.length > 256) client.destroy(); return; }
       client.off('data', onData);
-      const match = /^RUNNER-RELAY\/1 ([0-9a-f]{64}) (snapshot|inspect)$/.exec(head.subarray(0, newline).toString());
+      const match = /^RUNNER-RELAY\/1 ([0-9a-f]{64}) (snapshot|inspect|mutate)$/.exec(head.subarray(0, newline).toString());
       const route = match && match[1] === state.token && state.routes.get(match[2]);
       if (!route) return client.destroy();
       const upstream = net.createConnection(route);

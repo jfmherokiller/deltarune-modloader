@@ -35,7 +35,8 @@ install or inject a loader, launch a game, or modify any `data.win`.
 - Literal search across saved text resources.
 - Save existing loose text files with conflict detection. Saves do **not** apply to
   the running game. Binary files are preview-only. Close warns about dirty buffers.
-- A separate read-only YYToolkit bridge, described in `runtime/README.md`.
+- A separate YYToolkit bridge, described in `runtime/README.md`: read-only inspection, plus
+  opt-in Tier B scalar writes.
 - Runtime Explorer: paged globals, instances grouped by object, typed builtin/dynamic
   fields, loaded-row filtering, manual refresh, and sample age. No mod folder needed.
 - No live code replacement, live asset replacement, arbitrary evaluation, or debugger
@@ -115,7 +116,22 @@ redistribute decompiled game code.
 The renderer is sandboxed, has no Node integration, and uses a narrow preload API.
 New windows, navigation, and browser permission requests are denied. The selected
 workspace is the file boundary; IPC cannot select arbitrary save targets. Search
-and preview do not execute GML. Runtime transport is local-only and read-only.
+and preview do not execute GML. Runtime transport is local-only. It is read-only except
+for Tier B scalar writes, which need **Enable writes** (a warning dialog) on each
+connection; the write-session nonce stays in the main process, which refuses writes for
+a process without one. Reconnecting is read-only again and never re-applies edits.
+
+### Editing runtime values (Tier B)
+
+In the Runtime Explorer, click **Enable writes…** and confirm. Editable value cells
+(real, int32, int64, bool, string, and the movement/drawing builtins listed in
+`runtime/README.md`) are underlined: double-click one, or focus it and press Enter.
+**Enter** applies, **Escape** discards. The cell then shows the game's readback, not the
+typed text; a clamp or override shows as "game holds …". Invalid text is refused before
+sending. A value the game changed since it was read is refused as stale (refresh first);
+a destroyed instance, room change or restarted process is refused too. **Write history**
+lists each attempt; **Undo** writes the old value back only if the field still holds the
+value that was written. Everything else stays read-only, with the reason as a tooltip.
 
 Dependencies are version-pinned in `package-lock.json`. Source follows the parent
 repository's license; dependencies keep their own licenses. The YYToolkit bridge

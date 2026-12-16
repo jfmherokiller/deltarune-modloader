@@ -1,4 +1,4 @@
-# RunnerEditor runtime bridge (read-only)
+# RunnerEditor runtime bridge (read-only, plus opt-in scalar writes)
 
 This is a generic x64 Aurie/YYToolkit **v5** plugin for Runner Studio. It is not
 specific to DELTARUNE. Building it does **not** install, inject, launch, close, or
@@ -165,7 +165,9 @@ Each reply is one UTF-8 NDJSON object of at most **65536 bytes**:
 }
 ```
 
-`globals`/`instance` items: `{name,type,value,source:'dynamic'|'builtin',readOnly:true}`.
+`globals`/`instance` items: `{name,type,value,source:'dynamic'|'builtin',readOnly}`; `readOnly`
+is `true` unless the scalar write pipe runs and the row is a Tier B scalar (then a read-only
+row also carries `reason`; see "Scalar write pipe").
 `instances` items: `{id,object}`. At most 64 items; names, values, object/room/error
 strings are at most 512 UTF-8 bytes and type labels at most 64. Values are display
 strings, with exact decimal int64 (never JavaScript floating-point coercion).
@@ -253,6 +255,51 @@ remote rejection as the inspector; the editor's `RunnerInspector-<pid>` stays ad
   Slots live until the variable or instance is destroyed; refresh after room changes.
 * Live check (DELTARUNE Ch2, 2026-10-09): 1,055/1,056 global slots matched kind+value via
   `ReadProcessMemory` (the miss was the ticking `time`), 54/54 instance member kinds.
+
+## Scalar write pipe (`RunnerMutate-<pid>`, ROADMAP 13, Tier B)
+
+A third independent pipe (and relay channel `mutate`) applies explicit scalar writes from
+Runner Studio. Same ACL, remote rejection, single-flight queue, 650ms game-thread deadline and
+pinned lifetime as the inspector; reads never depend on it. `RUNNER_EDITOR_WRITES=0` in the
+game's environment disables it, and telemetry then omits `writeScalars`.
+
+* Requests (one line, at most 2048 bytes; `ScalarWrite.hpp`). Free-text fields are `=` plus
+  percent-encoding of every byte outside `[A-Za-z0-9._~-]`:
+  `session` · `status <nonce> <requestId>` ·
+  `write <nonce> <requestId> =<room> <global|instanceId> =<object> <dynamic|builtin> =<name> <type> =<expected> =<value>`.
+  Malformed lines are dropped by the worker and never reach the game thread.
+* `session` returns this process's random 128-bit nonce, `runnerType` and
+  `writeScalars`/`writeBuiltins` (false for an unknown runner). Every write/status must
+  carry it, so a restarted game or a reused PID refuses a stale editor session.
+* Guards, in order, on the game thread (`ScalarWriter.cpp`): nonce; request ID dedupe
+  (a repeated ID replays the recorded result and never writes twice); runner backend;
+  current room equals the request's room; target re-resolved (`GetGlobalInstance`, or
+  `GetInstanceObject` + `id` check + same object name); present value read and compared
+  with the expected type **and** display text; writable metadata; strict parse of the new
+  value for the field's own type (no type changes or coercion); write; readback on the same
+  turn. The reply carries `before`, `after`, `matches` (readback equals the request) and
+  `code` (`session`, `room`, `target`, `stale`, `readOnly`, `type`, `route`, `runner`,
+  `readback`, `fault`, `busy`, `expired`, `timeout`, `notFound`).
+* In scope: `real` (finite), `int32`, `int64` (exact), `bool`, `string` (UTF-8, at most 511
+  bytes so it is comparable and readable back). Arrays, structs, pointers, references,
+  undefined/null/unset stay read-only. Builtins with a setter route: `x y depth visible
+  image_index image_speed image_xscale image_yscale image_angle image_alpha image_blend
+  speed direction hspeed vspeed`; `id object_index persistent sprite_index` stay read-only.
+  Inspector pages mark each row `readOnly:false` or `readOnly:true` plus `reason` only when
+  this pipe runs (the Cheat Engine pipe stays read-only).
+* Routes (`ScalarBackend`, chosen by `code_is_compiled()`): dynamic members use the runner's
+  `variable_global_set` / `variable_instance_set`, builtins use YYTK `SetBuiltin`; reads use
+  `GetInstanceMember` / `GetBuiltin`, exactly the inspector's sources. VM and YYC have
+  separate backend classes (`vm/gml-variable`, `yyc/gml-variable`) that share this route
+  today; a build that needs different handling overrides its class, not the transport.
+* Outcomes: a request that expired before the game thread took it is `rejected/expired`
+  (nothing written); one taken but not answered in time is `unknown/timeout`. The editor
+  never resends a write: it asks `status` for the same request ID (the last 64 results are
+  kept). An SEH fault during a write reports `unknown/fault` and disables writes.
+* Synthetic coverage: `tests/scalar-write.cpp` (grammar, parsing, guard order against a fake
+  engine), `tests/inspector-transport.cpp` (pipe and relay channel, expiry vs unknown),
+  `tests/native-interop.cjs` (editor encoder against the production parser).
+  **Live VM and YYC verification is tracked separately** (`LIVE_INSPECTOR_PLAN.md`).
 
 ## Source basis
 

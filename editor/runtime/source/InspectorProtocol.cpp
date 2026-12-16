@@ -19,7 +19,7 @@ std::string InspectText(std::string_view input) {
     }
     return out;
 }
-static std::string Quote(std::string_view value) {
+std::string InspectJsonString(std::string_view value) {
     const auto text = InspectText(value);
     std::string out = "\"";
     constexpr char hex[] = "0123456789abcdef";
@@ -31,6 +31,7 @@ static std::string Quote(std::string_view value) {
     }
     return out + '"';
 }
+static std::string Quote(std::string_view value) { return InspectJsonString(value); }
 static std::string Hex(uint64_t value) {
     if (!value) return "null";
     char text[24]; snprintf(text, sizeof(text), "\"0x%llX\"", static_cast<unsigned long long>(value));
@@ -51,7 +52,8 @@ std::string EncodeInspectResponse(const InspectResponse& v, uint64_t nowTick) {
     if (error.empty()) for (const auto& item : v.items) {
         std::string encoded;
         if (v.request.kind == InspectKind::Instances) encoded = "{\"id\":" + std::to_string(item.id) + ",\"object\":" + Quote(item.object) + (addresses ? ",\"address\":" + Hex(item.address) : "") + "}";
-        else encoded = "{\"name\":" + Quote(item.name) + ",\"type\":" + Quote(item.type.substr(0, 64)) + ",\"value\":" + Quote(item.value) + ",\"source\":\"" + (item.builtin ? "builtin" : "dynamic") + "\",\"readOnly\":true" +
+        else encoded = "{\"name\":" + Quote(item.name) + ",\"type\":" + Quote(item.type.substr(0, 64)) + ",\"value\":" + Quote(item.value) + ",\"source\":\"" + (item.builtin ? "builtin" : "dynamic") + "\",\"readOnly\":" + (item.writable ? "false" : "true") +
+            (!item.writable && !item.readOnlyReason.empty() ? ",\"reason\":" + Quote(item.readOnlyReason) : "") +
             (addresses ? ",\"kind\":" + std::to_string(item.kind) + ",\"address\":" + Hex(item.builtin ? 0 : item.address) : "") + "}";
         // Reserve ample tail room for worst-case escaped room and error strings.
         if (count == InspectorPageSize || prefix.size() + items.size() + encoded.size() + 7000 > InspectorMaxResponse) { more = true; break; }

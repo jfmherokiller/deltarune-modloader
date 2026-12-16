@@ -60,6 +60,24 @@ app.whenReady().then(async () => {
   handle('runtime:discover', () => require('./lib/runtime.cjs').discover());
   handle('runtime:snapshot', pid => require('./lib/runtime.cjs').snapshot(pid));
   handle('runtime:inspect', (pid, query) => require('./lib/runtime.cjs').inspect(pid, query));
+  // Tier B scalar writes. The renderer asks after the user confirms the warning dialog; the
+  // nonce stays in this process, and a write without a session for that PID is refused here
+  // before anything reaches the game. Sessions are per connection: never restored on reconnect.
+  const writeSessions = new Map(); // pid -> nonce
+  handle('runtime:authorizeWrites', async pid => {
+    const result = await require('./lib/runtime.cjs').session(pid);
+    if (!result.writeScalars || !result.nonce) throw new Error(result.error || 'This runtime does not accept scalar writes');
+    writeSessions.set(pid, result.nonce);
+    return { runnerType: result.runnerType, writeScalars: result.writeScalars, writeBuiltins: result.writeBuiltins };
+  });
+  handle('runtime:revokeWrites', pid => { writeSessions.delete(pid); return true; });
+  handle('runtime:write', async (pid, field) => {
+    const nonce = writeSessions.get(pid);
+    if (!nonce) throw new Error('Writes are not enabled for this process. Enable writes first.');
+    const result = await require('./lib/runtime.cjs').writeScalar(pid, nonce, field);
+    if (result.code === 'session') writeSessions.delete(pid); // the process restarted or the PID was reused
+    return result;
+  });
   await window.loadURL(documentUrl);
 });
 app.on('window-all-closed', () => app.quit());

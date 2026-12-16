@@ -13,6 +13,7 @@ struct Snapshot {
     char room[513]{};
     bool hasRoom = false;
     bool inspectVariables = false; // Advertise only after independent inspector starts.
+    bool writeScalars = false;     // Tier B write pipe started and this runner type has a backend.
     RunnerType runnerType = RunnerType::Unknown;
     uint64_t events = 0, sampledAt = 0, sampledTick = 0;
 };

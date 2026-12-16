@@ -1,5 +1,6 @@
 'use strict';
 const net = require('node:net');
+const scalar = require('../ui/scalar-format.js');
 const MAX_AGE_MS = 3000;
 function validate(value, pid) {
   const integer = n => Number.isSafeInteger(n) && n >= 0;
@@ -11,6 +12,8 @@ function validate(value, pid) {
   if (!value.capabilities || value.capabilities.inspect !== true || value.capabilities.liveCode !== false || value.capabilities.liveAssets !== false) {
     throw new Error('Invalid runtime snapshot capabilities');
   }
+  for (const flag of ['inspectVariables', 'writeScalars', 'writeBuiltins'])
+    if (value.capabilities[flag] !== undefined && typeof value.capabilities[flag] !== 'boolean') throw new Error('Invalid runtime snapshot capabilities');
   if (value.runnerType !== undefined && !['vm', 'yyc', 'unknown'].includes(value.runnerType)) {
     throw new Error('Invalid runtime snapshot runnerType');
   }
@@ -24,7 +27,8 @@ const MAX_MESSAGE_BYTES = 4096;
 const TIMEOUT_MS = 1200;
 function validPid(pid) { return Number.isInteger(pid) && pid > 0 && pid <= 0xffffffff; }
 function pipeFor(pid) { return `\\\\.\\pipe\\RunnerEditor-${pid}`; }
-const CHANNEL_PIPES = { snapshot: pipeFor, inspect: pid => `\\\\.\\pipe\\RunnerInspector-${pid}` };
+const CHANNEL_PIPES = { snapshot: pipeFor, inspect: pid => `\\\\.\\pipe\\RunnerInspector-${pid}`,
+  mutate: pid => `\\\\.\\pipe\\RunnerMutate-${pid}` };
 // Linux/macOS: the game runs under Wine/Proton, whose named pipes are invisible to native
 // processes. RunnerEditor.dll then also listens on 127.0.0.1 and publishes
 // RunnerEditor-<pid>.json {protocol, pid, port, token} in this directory (see runtime/README.md).
@@ -104,8 +108,9 @@ function validateInspector(value, pid, kind, target, offset) {
     if (!object(item)) throw new Error('Invalid inspector row');
     const valid = kind === 'instances'
       ? integer(item.id) && item.id <= 2147483647 && string(item.object)
-      : string(item.name) && string(item.type, 64) && string(item.value) && item.readOnly === true &&
-        ['dynamic', 'builtin'].includes(item.source);
+      : string(item.name) && string(item.type, 64) && string(item.value) && typeof item.readOnly === 'boolean' &&
+        ['dynamic', 'builtin'].includes(item.source) && (item.reason === undefined || (item.readOnly && string(item.reason))) &&
+        (item.readOnly || scalar.writableType(item.type));
     const key = kind === 'instances' ? item.id : item.name;
     if (!valid || seen.has(key)) throw new Error('Invalid or duplicate inspector row');
     seen.add(key);
@@ -149,11 +154,97 @@ async function readFrame(pid, channel, maxBytes, validateFrame, request) {
       try {
         const text = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, newline));
         const value = validateFrame(JSON.parse(text));
-        if (value.ageMs + performance.now() - started > MAX_AGE_MS) throw new Error('Runtime snapshot became stale in transit');
+        if (value.ageMs !== undefined && value.ageMs + performance.now() - started > MAX_AGE_MS) throw new Error('Runtime snapshot became stale in transit');
         finish(null, value);
       } catch (error) { finish(error); }
     });
   });
+}
+// ---- Tier B scalar writes (ROADMAP 13, LIVE_INSPECTOR_PLAN.md) ----------------------------
+// A separate "mutate" channel: session handshake (process nonce), then one guarded write per
+// connection. The runner re-resolves the target, checks the expected value, writes, and reads
+// back on the same game-thread turn. Writes are never retried blindly: a missing or "unknown"
+// reply is reconciled with a status query for the same request ID.
+const MUTATE_MAX_BYTES = 4096;
+const NONCE = /^[0-9a-f]{32}$/;
+const REQUEST_ID = /^[A-Za-z0-9-]{1,64}$/;
+// Same grammar as ScalarWrite.cpp: '=' prefix, percent-encoding outside [A-Za-z0-9._~-].
+function mutateField(text) {
+  let out = '=';
+  for (const byte of Buffer.from(text, 'utf8')) {
+    const c = String.fromCharCode(byte);
+    out += /[A-Za-z0-9._~-]/.test(c) ? c : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return out;
+}
+const boundedText = (text, max = 512) => typeof text === 'string' && Buffer.byteLength(text) <= max;
+function validateSession(value, pid) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 3 || value.pid !== pid || value.op !== 'session' ||
+      !(value.nonce === null || NONCE.test(value.nonce)) || !['vm', 'yyc', 'unknown'].includes(value.runnerType) ||
+      typeof value.writeScalars !== 'boolean' || typeof value.writeBuiltins !== 'boolean' ||
+      !(value.error === null || boundedText(value.error)))
+    throw new Error('Invalid write session protocol/schema');
+  return value;
+}
+async function session(pid) {
+  return readFrame(pid, 'mutate', MUTATE_MAX_BYTES, value => validateSession(value, pid), 'session\n');
+}
+function validateWriteReply(value, pid, requestId, ops) {
+  const typed = v => v === null || (v && typeof v === 'object' && !Array.isArray(v) && boundedText(v.type, 64) && boundedText(v.value));
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 3 || value.pid !== pid ||
+      !ops.includes(value.op) || value.request !== requestId || !['applied', 'rejected', 'unknown'].includes(value.outcome) ||
+      !(value.code === null || boundedText(value.code, 32)) || typeof value.duplicate !== 'boolean' || typeof value.matches !== 'boolean' ||
+      !typed(value.before) || !typed(value.after) || !(value.backend === null || boundedText(value.backend, 64)) ||
+      !(value.room === null || boundedText(value.room)) || !(value.error === null || boundedText(value.error)) ||
+      (value.outcome === 'applied' && value.error !== null && value.code !== 'readback'))
+    throw new Error('Invalid write reply protocol/schema');
+  return value;
+}
+// field: {room, target ('global' | instance id), object ('' for globals), source, name, type, expected, value}
+function writeLine(nonce, requestId, field) {
+  if (!field || typeof field !== 'object' || Array.isArray(field)) throw new TypeError('Invalid write field');
+  const allowed = ['room', 'target', 'object', 'source', 'name', 'type', 'expected', 'value'];
+  if (Object.keys(field).some(key => !allowed.includes(key))) throw new TypeError('Unknown write field');
+  if (typeof nonce !== 'string' || !NONCE.test(nonce)) throw new TypeError('Invalid write session');
+  if (typeof requestId !== 'string' || !REQUEST_ID.test(requestId)) throw new TypeError('Invalid write request ID');
+  const text = (value, max) => boundedText(value, max) && !value.includes('\0');
+  if (!text(field.room) || !text(field.expected) || !text(field.name, 256) || field.name === '') throw new TypeError('Invalid write field text');
+  const global = field.target === 'global';
+  if (!global && (!Number.isInteger(field.target) || field.target < 0 || field.target > 2147483647)) throw new TypeError('Invalid write target');
+  if (global ? field.object !== '' : !text(field.object) || field.object === '') throw new TypeError('Invalid write target object');
+  if (!['dynamic', 'builtin'].includes(field.source) || (global && field.source === 'builtin')) throw new TypeError('Invalid write source');
+  if (!scalar.writableType(field.type)) throw new TypeError('Type is read-only');
+  const invalid = scalar.validate(field.type, field.value);
+  if (invalid) throw new TypeError(invalid);
+  const line = `write ${nonce} ${requestId} ${mutateField(field.room)} ${global ? 'global' : field.target} ${mutateField(field.object)} ` +
+    `${field.source} ${mutateField(field.name)} ${field.type} ${mutateField(field.expected)} ${mutateField(field.value)}\n`;
+  if (Buffer.byteLength(line) > 2048) throw new TypeError('Write request is too large');
+  return line;
+}
+async function writeStatus(pid, nonce, requestId) {
+  if (typeof nonce !== 'string' || !NONCE.test(nonce) || typeof requestId !== 'string' || !REQUEST_ID.test(requestId))
+    throw new TypeError('Invalid write status query');
+  return readFrame(pid, 'mutate', MUTATE_MAX_BYTES, value => validateWriteReply(value, pid, requestId, ['status']), `status ${nonce} ${requestId}\n`);
+}
+// Resolves to the runner's verdict. Invalid input throws TypeError before anything is sent.
+// Transport failures and "unknown" replies never resend the write: they ask for its status.
+async function writeScalar(pid, nonce, field, requestId = require('node:crypto').randomUUID()) {
+  const line = writeLine(nonce, requestId, field);
+  if (!validPid(pid)) throw new TypeError('PID must be an integer between 1 and 4294967295');
+  let first, failure;
+  try { first = await readFrame(pid, 'mutate', MUTATE_MAX_BYTES, value => validateWriteReply(value, pid, requestId, ['write']), line); }
+  catch (error) { failure = error; }
+  if (first && first.outcome !== 'unknown') return first;
+  try {
+    const status = await writeStatus(pid, nonce, requestId);
+    if (status.outcome === 'unknown' && status.code === 'notFound')
+      return { ...status, op: 'write', outcome: 'rejected', code: 'notDelivered', error: 'The write never reached the game thread; nothing was written.' };
+    if (status.outcome !== 'unknown') return { ...status, op: 'write', reconciled: true };
+  } catch { /* the outcome stays unknown */ }
+  const reason = failure ? failure.message : first.error;
+  return { protocol: 3, pid, op: 'write', request: requestId, outcome: 'unknown', code: 'transport', duplicate: false,
+    before: null, after: null, matches: false, backend: null, room: null,
+    error: `No confirmed result (${reason}). The write may or may not have happened; refresh to see the current value.` };
 }
 // Registry entries outlive a crashed game. Drop those whose port no longer accepts.
 function listening(port) {
@@ -198,4 +289,4 @@ async function discover() {
       .sort((a, b) => a - b).slice(0, 256).map(pid => ({ pid, pipe: pipeFor(pid) }));
   } finally { clearTimeout(timer); }
 }
-module.exports = { discover, snapshot, inspect, registryDir };
+module.exports = { discover, snapshot, inspect, registryDir, session, writeScalar, writeStatus, writeLine };

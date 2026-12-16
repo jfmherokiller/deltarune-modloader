@@ -10,7 +10,7 @@
 namespace RunnerEditor {
 namespace {
 constexpr DWORD ReadTimeoutMs = 500, PipeTimeoutMs = 1000;
-constexpr size_t HeaderMax = 96; // "RUNNER-RELAY/1 " + 64 hex + " inspect"
+constexpr size_t HeaderMax = 96; // "RUNNER-RELAY/1 " + 64 hex + " inspect" (or " mutate")
 constexpr std::string_view Magic = "RUNNER-RELAY/1 ";
 
 std::wstring Env(const wchar_t* name) {
@@ -246,13 +246,13 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
     const DWORD timeout = ReadTimeoutMs;
     setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
     setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-    // Header line, then (inspect only) exactly one request line. Nothing else may follow.
-    char bytes[HeaderMax + InspectorMaxRequest + 2]{};
-    size_t used = 0, header = std::string_view::npos;
+    // Header line, then (inspect/mutate only) exactly one request line. Nothing else may follow.
+    char bytes[HeaderMax + MutateMaxRequest + 2]{};
+    size_t used = 0, header = std::string_view::npos, capacity = HeaderMax + InspectorMaxRequest + 2;
     const uint64_t readDeadline = GetTickCount64() + ReadTimeoutMs;
-    bool inspect = false, complete = false;
-    while (!complete && used < sizeof(bytes) && GetTickCount64() < readDeadline) {
-        const int n = recv(client, bytes + used, static_cast<int>(sizeof(bytes) - used), 0);
+    bool inspect = false, mutate = false, complete = false;
+    while (!complete && used < capacity && GetTickCount64() < readDeadline) {
+        const int n = recv(client, bytes + used, static_cast<int>(capacity - used), 0);
         if (n <= 0) return;
         used += static_cast<size_t>(n);
         std::string_view view(bytes, used);
@@ -266,6 +266,7 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
             if (space == std::string_view::npos || !ConstantTimeEqual(line.substr(0, space), token)) return;
             const auto channel = line.substr(space + 1);
             if (channel == "inspect") inspect = true;
+            else if (channel == "mutate") { inspect = mutate = true; capacity = sizeof(bytes); }
             else if (channel != "snapshot") return;
         }
         const size_t end = inspect ? view.find('\n', header + 1) : header;
@@ -275,7 +276,7 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
     }
     if (!complete) return;
     const DWORD pid = GetCurrentProcessId();
-    HANDLE pipe = OpenPipe(inspect ? InspectorPipeName(pid) : PipeName(pid));
+    HANDLE pipe = OpenPipe(mutate ? MutatePipeName(pid) : inspect ? InspectorPipeName(pid) : PipeName(pid));
     if (pipe == INVALID_HANDLE_VALUE) return;
     const uint64_t deadline = GetTickCount64() + PipeTimeoutMs;
     DWORD count = 0;
@@ -284,7 +285,7 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
         const DWORD length = static_cast<DWORD>(used - header - 1);
         ok = PipeIo(pipe, stop, ioEvent, true, bytes + header + 1, length, deadline, count) && count == length;
     }
-    const size_t limit = inspect ? InspectorMaxResponse : MaxMessageBytes;
+    const size_t limit = mutate ? MutateMaxResponse : inspect ? InspectorMaxResponse : MaxMessageBytes;
     std::string response;
     char chunk[8192];
     while (ok && response.size() <= limit && response.find('\n') == std::string::npos) {

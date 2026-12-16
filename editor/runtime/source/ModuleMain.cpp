@@ -1,12 +1,16 @@
-// RunnerEditor: generic, read-only YYToolkit v5 runtime telemetry.
+// RunnerEditor: generic YYToolkit v5 runtime telemetry and inspection.
 // No game-specific objects/globals, patches, eval, asset replacement, or UI hooks.
 // RunnerCE-<pid> adds RValue/CInstance addresses for the Cheat Engine dissector; CE does any writing.
+// RunnerMutate-<pid> (ROADMAP 13, Tier B) applies explicit, guarded scalar writes from Runner
+// Studio: session nonce, expected-value check, same-turn readback. RUNNER_EDITOR_WRITES=0 disables it.
 #include <winsock2.h> // before any Windows.h (TcpRelay)
 #include <YYToolkit/YYTK_Shared.hpp>
 #include "RuntimeBridge.hpp"
 #include "TcpRelay.hpp"
 #include "InspectorBridge.hpp"
 #include "InspectorSampler.hpp"
+#include "ScalarWriter.hpp"
+#include <bcrypt.h>
 #include <atomic>
 #include <cstring>
 using namespace Aurie;
@@ -20,6 +24,9 @@ static RuntimeBridge* g_Bridge = nullptr;
 static InspectorBridge* g_Inspector = nullptr;
 static InspectorBridge* g_CheatEngine = nullptr; // RunnerCE-<pid>: same sampler, RValue addresses for CE
 static TcpRelay* g_Relay = nullptr; // Wine/Proton only: loopback relay for native Linux editors
+static InspectorBridge* g_Mutate = nullptr; // RunnerMutate-<pid>: Tier B scalar writes
+static ScalarWriter* g_Writer = nullptr;    // game-thread only after registration
+static bool g_MutateStarted = false;
 static bool g_InspectorStarted = false; // fixed before callback registration
 static bool g_CheatEngineStarted = false;
 static bool g_InspectorFault = false; // established game-thread only
@@ -45,6 +52,7 @@ static void Sample() {
             g_RunnerType = compiled.ToBoolean() ? RunnerType::YYC : RunnerType::VM;
     }
     sample.runnerType = g_RunnerType;
+    sample.writeScalars = g_MutateStarted && ScalarBackendFor(g_RunnerType) != nullptr;
     sample.events = g_Events.load(std::memory_order_relaxed);
     RValue room, name;
     if (AurieSuccess(g_Yytk->GetBuiltin("room", nullptr, NULL_INDEX, room)) &&
@@ -68,6 +76,7 @@ static bool SampleProtected() {
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 static void Serve(InspectorBridge* bridge);
+static void ServeMutations();
 static void CodeCallback(FWCodeEvent&) {
     if (g_Stopping.load(std::memory_order_acquire) || g_InCallback) return;
     const DWORD current = GetCurrentThreadId();
@@ -93,6 +102,7 @@ static void CodeCallback(FWCodeEvent&) {
     }
     if (g_InspectorStarted) Serve(g_Inspector);
     if (g_CheatEngineStarted) Serve(g_CheatEngine);
+    if (g_MutateStarted) ServeMutations();
     g_InCallback = false;
     g_ActiveCallbacks.fetch_sub(1);
 }
@@ -101,7 +111,9 @@ static void Serve(InspectorBridge* bridge) {
         if (auto job = bridge->Take()) {
             InspectResponse response;
             try {
-                if (!g_InspectorFault) g_InspectorFault = !SampleInspector(g_Yytk,job->request,response);
+                auto request = job->request;
+                request.writes = bridge == g_Inspector && g_MutateStarted && ScalarBackendFor(g_RunnerType) != nullptr;
+                if (!g_InspectorFault) g_InspectorFault = !SampleInspector(g_Yytk,request,response);
                 else {
                     response.request=job->request; response.pid=GetCurrentProcessId();
                     response.sampledAt=EpochMilliseconds(); response.sampledTick=GetTickCount64();
@@ -116,6 +128,22 @@ static void Serve(InspectorBridge* bridge) {
             }
         }
     }
+}
+// Game thread only. Writer never throws; the encoder only allocates.
+static void ServeMutations() {
+    if (auto job = g_Mutate->Take()) {
+        try { g_Mutate->Complete(job, EncodeMutateResponse(g_Writer->Handle(g_Yytk, g_RunnerType, job->mutate))); }
+        catch (...) { job->stage.store(InspectJob::Expired); SetEvent(job->done); }
+    }
+}
+static bool RandomNonce(std::string& nonce) {
+    unsigned char random[MutateNonceHex / 2]{};
+    if (BCryptGenRandom(nullptr, random, sizeof(random), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return false;
+    static const char hex[] = "0123456789abcdef";
+    nonce.clear();
+    for (unsigned char byte : random) { nonce += hex[byte >> 4]; nonce += hex[byte & 15]; }
+    SecureZeroMemory(random, sizeof(random));
+    return true;
 }
 
 EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path& ModulePath) {
@@ -139,6 +167,19 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
     catch (...) { g_InspectorStarted = false; }
     try { g_CheatEngine = new InspectorBridge(true); g_CheatEngineStarted = g_CheatEngine->Start(); }
     catch (...) { g_CheatEngineStarted = false; }
+    // Optional Tier B write service (RUNNER_EDITOR_WRITES=0 disables). Reads never depend on it.
+    char writesFlag[4]{};
+    GetEnvironmentVariableA("RUNNER_EDITOR_WRITES", writesFlag, sizeof(writesFlag));
+    if (strcmp(writesFlag, "0") != 0) {
+        try {
+            std::string nonce;
+            if (RandomNonce(nonce)) {
+                g_Writer = new ScalarWriter(nonce);
+                g_Mutate = new InspectorBridge(InspectorChannel::Mutate);
+                g_MutateStarted = g_Mutate->Start();
+            }
+        } catch (...) { g_MutateStarted = false; }
+    }
     // Optional, Wine only (RUNNER_EDITOR_RELAY=0 disables): failure leaves the pipes untouched.
     char relayFlag[4]{};
     GetEnvironmentVariableA("RUNNER_EDITOR_RELAY", relayFlag, sizeof(relayFlag));
@@ -156,7 +197,7 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
         catch (...) { g_Relay = nullptr; }
     }
     const auto status = g_Yytk->CreateCallback(Module, EVENT_OBJECT_CALL, CodeCallback, 0);
-    if (!AurieSuccess(status)) { if (g_Relay) g_Relay->Stop(); if (g_CheatEngine) g_CheatEngine->Stop(); if (g_Inspector) g_Inspector->Stop(); g_Bridge->Stop(); return status; }
+    if (!AurieSuccess(status)) { if (g_Relay) g_Relay->Stop(); if (g_Mutate) g_Mutate->Stop(); if (g_CheatEngine) g_CheatEngine->Stop(); if (g_Inspector) g_Inspector->Stop(); g_Bridge->Stop(); return status; }
     g_Stopping.store(false, std::memory_order_release);
     return AURIE_SUCCESS;
 }
@@ -169,6 +210,7 @@ EXPORTED AurieStatus ModuleUnload(IN AurieModule* Module, IN const fs::path& Mod
     // A parked/in-flight game callback cannot be forcibly joined: retain the pinned
     // code and cache instead. Worker Stop is independently bounded and cancellable.
     if (g_Relay) g_Relay->Stop(); // pipe client: stop before the pipe servers
+    if (g_Mutate) g_Mutate->Stop();
     if (g_CheatEngine) g_CheatEngine->Stop();
     if (g_Inspector) g_Inspector->Stop();
     if (g_Bridge) g_Bridge->Stop();

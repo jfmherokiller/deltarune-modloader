@@ -11,6 +11,7 @@ struct InspectRequest {
     int32_t target = -1;
     uint32_t offset = 0;
     bool addresses = false; // set only by the Cheat Engine pipe, never parsed from the wire
+    bool writes = false;    // set by the game thread when the scalar-write service runs; never parsed
 };
 bool ParseInspectRequest(std::string_view line, InspectRequest& result);
 struct InspectItem {
@@ -20,6 +21,8 @@ struct InspectItem {
     std::string object;
     uint32_t kind = 0;    // raw RValue kind (CE mode only)
     uint64_t address = 0; // RValue slot or CInstance* (CE mode only); 0 = none
+    bool writable = false;       // Tier B scalar edit allowed (ScalarReadOnlyReason == nullptr)
+    std::string readOnlyReason;  // shown by the editor when writes are available but this field is not
 };
 struct InspectResponse {
     InspectRequest request;
@@ -31,5 +34,7 @@ struct InspectResponse {
 };
 // UTF-8 validation/truncation, never split code points or disclose pointer payloads.
 std::string InspectText(std::string_view input);
+// JSON string literal of InspectText(input).
+std::string InspectJsonString(std::string_view input);
 std::string EncodeInspectResponse(const InspectResponse& value, uint64_t nowTick);
 }

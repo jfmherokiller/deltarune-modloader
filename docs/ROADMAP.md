@@ -296,14 +296,16 @@ BepInEx sits on top of its runtime libraries.
 
 ## Runner Studio editor
 
-13. **[feature] M: Tier B scalar writes** (`LIVE_INSPECTOR_PLAN.md`). The design is done:
-    - a separate write capability;
-    - expected-value checks;
-    - writes and readback on the runner thread;
-    - conditional undo.
-
-    YYToolkit `GetInstanceMember`/`SetBuiltin` and GML `variable_*_set` are the routes; verify
-    them on VM and YYC separately.
+13. **[feature] M: Tier B scalar writes** (`LIVE_INSPECTOR_PLAN.md`). **Implemented
+    (2026-12-15), live verification pending.** A separate `RunnerMutate-<pid>` pipe and
+    relay channel; the editor needs **Enable writes** per connection. Writes check a session
+    nonce, room, target lifetime and the expected value, then read back on the runner thread.
+    Undo is conditional. Types are real, int32, int64, bool and string. Targets are globals,
+    instance variables, and movement/drawing builtins through `SetBuiltin`. Dynamic members
+    use `variable_global_set`/`variable_instance_set`. VM and YYC have separate
+    `ScalarBackend` classes. Synthetic tests pass. Live checks: t_30fbe37e (VM, DELTARUNE)
+    and t_a7e203cc (YYC, Dwarf); the steps are in `LIVE_INSPECTOR_PLAN.md`, "Tier B
+    verification".
 14. **[test] S: chapter-transition reconnection on DELTARUNE** (unverified,
     `editor/runtime/README.md`).
 15. **[feature] M: a script panel.** List compiled scripts and events with their runtime index

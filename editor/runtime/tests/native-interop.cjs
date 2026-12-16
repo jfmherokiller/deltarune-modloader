@@ -51,6 +51,19 @@ test('native inspector fixture interoperates with strict Node client', { timeout
       assert.deepEqual(end.items, []);
       assert.equal(end.hasMore, false);
     }
+    // Tier B: the editor's write encoding decodes exactly in the production C++ parser.
+    const session = await runtime.session(pid);
+    assert.equal(session.nonce, 'c'.repeat(32));
+    const tricky = 'café "q" \\ % = + /\n\t雪';
+    const written = await runtime.writeScalar(pid, session.nonce, { room: 'SYNTHETIC room/1', target: 100001, object: 'obj SYNTHETIC',
+      source: 'builtin', name: 'image alpha', type: 'string', expected: '', value: tricky });
+    assert.equal(written.outcome, 'applied');
+    assert.equal(written.room, 'SYNTHETIC room/1');
+    assert.equal(written.before.value, '');
+    assert.equal(written.after.value, `image alpha|obj SYNTHETIC|builtin|100001|${tricky}`);
+    const global = await runtime.writeScalar(pid, session.nonce, { room: 'r', target: 'global', object: '', source: 'dynamic',
+      name: 'gold', type: 'int64', expected: '1', value: '-9223372036854775808' });
+    assert.equal(global.after.value, 'gold||dynamic|-1|-9223372036854775808');
   } finally {
     child.stdin.end('stop\n');
   }

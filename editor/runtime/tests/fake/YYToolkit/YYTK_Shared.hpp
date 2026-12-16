@@ -2,6 +2,8 @@
 // Deliberately synthetic, minimal engine seam. Does not load YYTK or emulate runner ownership.
 #include <cstdint>
 #include <functional>
+#include <string>
+#include <string_view>
 #include <vector>
 namespace Aurie {
 enum AurieStatus { AURIE_SUCCESS, AURIE_OBJECT_NOT_FOUND, AURIE_INVALID_PARAMETER, AURIE_ACCESS_DENIED };
@@ -18,7 +20,12 @@ struct RValue {
     RValue() : m_i64(0) {}
     RValue(int32_t n) : m_i64(n), m_Kind(VALUE_INT64) {}
     RValue(CInstance* p) : m_Instance(p), m_Kind(VALUE_OBJECT) {}
+    RValue(double d) : m_Real(d), m_Kind(VALUE_REAL) {}
+    RValue(bool b) : m_Real(b ? 1.0 : 0.0), m_Kind(VALUE_BOOL) {}
+    // SYNTHETIC string ownership: interned for the test process lifetime (no refcounting).
+    RValue(std::string_view text) : m_Pointer(const_cast<char*>(Intern(text))), m_Kind(VALUE_STRING) {}
     const char* ToCString() const { return static_cast<const char*>(m_Pointer); }
+    static const char* Intern(std::string_view text) { static std::vector<std::string*> pool; pool.push_back(new std::string(text)); return pool.back()->c_str(); }
 };
 struct YYTKInterface {
 public:
@@ -28,5 +35,8 @@ public:
     virtual Aurie::AurieStatus GetBuiltin(const char*,CInstance*,int,RValue&) = 0;
     virtual Aurie::AurieStatus CallBuiltinEx(RValue&,const char*,CInstance*,CInstance*,const std::vector<RValue>&) = 0;
     virtual Aurie::AurieStatus EnumInstanceMembers(RValue,std::function<bool(const char*,RValue*)>) = 0;
+    // Write-path seams; the sampler never calls them.
+    virtual Aurie::AurieStatus GetInstanceMember(RValue,const char*,RValue*&) { return Aurie::AURIE_OBJECT_NOT_FOUND; }
+    virtual Aurie::AurieStatus SetBuiltin(const char*,CInstance*,int,RValue&) { return Aurie::AURIE_OBJECT_NOT_FOUND; }
 };
 }

@@ -48,6 +48,16 @@ int main() {
     CHECK(r.items[0].name=="exact" && r.items[0].value=="9223372036854775807");
     CHECK(!r.items[0].builtin && r.sampledAt && r.hasRoom);
     CHECK(r.items[0].address == reinterpret_cast<uint64_t>(&f.members[0].second) && r.items[0].kind == VALUE_INT64);
+    CHECK(!r.items[0].writable && r.items[0].readOnlyReason.empty()); // writes not advertised
+    {   // Tier B: writability is decided with the value, only when the write service runs
+        InspectRequest writes{InspectKind::Globals,-1,0}; writes.writes = true;
+        CHECK(SampleInspector(&f,writes,r) && r.items[0].writable);
+        writes.kind = InspectKind::Instance; writes.target = 100001;
+        CHECK(SampleInspector(&f,writes,r) && r.error.empty());
+        CHECK(r.items[0].name=="id" && !r.items[0].writable && !r.items[0].readOnlyReason.empty());
+        CHECK(r.items[2].name=="x" && r.items[2].writable);
+        CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
+    }
     f.members.clear();
     CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
     CHECK(!r.error.empty() && r.items.empty() && !r.hasMore);

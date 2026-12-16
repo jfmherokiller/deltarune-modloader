@@ -1,4 +1,4 @@
-# Live Inspector: read-only browsing implemented; mutation roadmap
+# Live Inspector: read-only browsing and Tier B scalar writes implemented; later tiers planned
 
 **Decision:** live variable inspection/editing is a first-class Runner Studio work
 stream. It does not depend on live sprite, sound, or script replacement succeeding.
@@ -7,8 +7,12 @@ and verified per runner/build.
 
 The installed connector now supports **read-only globals/instances inspection**,
 using a separate v2 request endpoint alongside unchanged v1 telemetry. Browsing is
-verified live in DELTARUNE launcher and Chapter 3. Mutation, nested expansion,
-watches and undo below remain the implementation plan, not shipped editing support.
+verified live in DELTARUNE launcher and Chapter 3. **Tier B scalar writes are
+implemented** (ROADMAP 13): a separate `RunnerMutate-<pid>` endpoint, editor
+authorization per connection, expected-value checks, same-turn readback and
+conditional undo (protocol in `runtime/README.md`, "Scalar write pipe"). They pass the
+synthetic native, transport, interop and UI tests; live VM and YYC verification is
+tracked below. Nested expansion, watches and freezes remain plan, not shipped support.
 
 ## Reference and interaction model
 
@@ -174,3 +178,48 @@ game is not a guaranteed rollback of persistent consequences.
 mutation authorization, lifetime guards and conditional undo. Read-only browsing is
 implemented; Dwarf live acceptance and nested expansion remain open. Do not block this
 on full live asset replacement, GMEdit integration, or a room designer.
+
+## Tier B verification
+
+Implemented (ROADMAP 13). What the scalar-write path decided, so verification checks the
+same thing:
+
+- **Types:** `real` (finite), `int32`, `int64` (exact decimal), `bool`, `string` (UTF-8,
+  at most 511 bytes). A write keeps the field's current type. Everything else is read-only.
+- **Targets:** global variables, instance dynamic variables, and these instance builtins
+  through `SetBuiltin`: `x y depth visible image_index image_speed image_xscale image_yscale
+  image_angle image_alpha image_blend speed direction hspeed vspeed`. Global builtins and
+  `id object_index persistent sprite_index` are read-only.
+- **Guards:** session nonce, request-ID dedupe, same room, target re-resolved (instance `id`
+  and object name), expected type and value, strict parse, readback on the same turn.
+- **Identity:** the pipe is user-only with remote clients rejected and
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`; on Linux the relay needs the registry token, and the
+  registry's Unix PID and start time are checked. The editor does not yet call
+  `GetNamedPipeServerProcessId` on Windows (Node has no binding).
+  TODO: add it if a native helper becomes available.
+
+Synthetic (both backends share them): `editor/runtime/build.sh test` (or `build.bat test`),
+`node --test editor/runtime/tests/native-interop.cjs`, `npm test` and `npm run test:ui` in
+`editor/`. These prove grammar, guards and UI handling, **not** live application.
+
+### How to test on a live game (record results per backend)
+
+1. Build `editor/runtime` and back up the installed `RunnerEditor.dll`, then install the new
+   one into the game's mods folder (DELTARUNE: VM; Dwarf Eats Mountain: YYC). Launch the game.
+2. Telemetry must show `runnerType` `vm` or `yyc` and `writeScalars:true`.
+3. In Runner Studio, Connect, open Runtime Explorer, then **Enable writes…** and confirm.
+   The badge shows `Writes enabled · VM` (or `· YYC`).
+4. For each type, pick a disposable or visible field (a global flag, a player `x`, a
+   string). Edit it, press Enter, and check that the cell shows the readback. **Refresh
+   fields** must show the new value, and the game must act on it (for example, the player
+   moves for `x`). Use **Undo** to restore it.
+5. Edge cases: invalid text (refused in the editor), a value the game changes every frame
+   (stale), an instance destroyed after selection (target), a write after a room change
+   (room), rapid successive Enter presses (one write per request ID), a reconnect (writes
+   must be enabled again).
+6. Restore the backed-up DLL and compare installs against the backups.
+
+| Backend | Status | Card |
+|---|---|---|
+| VM (DELTARUNE) | not yet live-verified | t_30fbe37e |
+| YYC (Dwarf Eats Mountain) | not yet live-verified | t_a7e203cc |

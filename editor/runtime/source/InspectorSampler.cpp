@@ -1,5 +1,6 @@
 #include "InspectorSampler.hpp"
 #include "InspectorValue.hpp"
+#include "ScalarWrite.hpp"
 #include "RuntimeBridge.hpp"
 #include <YYToolkit/YYTK_Shared.hpp>
 #include <algorithm>
@@ -27,7 +28,7 @@ static std::string Text(const char* text) {
     if (!text) return {};
     return InspectText(std::string_view(text,strnlen_s(text,InspectorTextBytes)));
 }
-static InspectItem Display(const char* name, const RValue& value, bool builtin) {
+InspectItem DisplayRunnerValue(const char* name, const RValue& value, bool builtin) {
     auto item = DisplayInspectValue(value.m_Kind,Bits(value));
     item.name = Text(name); item.builtin = builtin;
     item.kind = static_cast<uint32_t>(value.m_Kind) & 0x0ffffff;
@@ -40,6 +41,17 @@ static InspectItem Display(const char* name, const RValue& value, bool builtin) 
         const char* text = value.ToCString();
         if (!text) throw "Invalid string";
         item.value = Text(text);
+    }
+    return item;
+}
+// Writability is decided here, with the value, so the editor never guesses it. Only the
+// editor pipe advertises it (request.writes); the Cheat Engine pipe stays read-only.
+static InspectItem Display(const InspectResponse& r, const char* name, const RValue& value, bool builtin) {
+    auto item = DisplayRunnerValue(name,value,builtin);
+    if (r.request.writes) {
+        const char* reason = ScalarReadOnlyReason(item);
+        item.writable = !reason;
+        if (reason) item.readOnlyReason = reason;
     }
     return item;
 }
@@ -64,7 +76,7 @@ static void Members(YYTKInterface* y, CInstance* instance, InspectResponse& r, B
         if (position++ < r.request.offset) continue;
         RValue value;
         if (!AurieSuccess(y->GetBuiltin(name,instance,NULL_INDEX,value))) { Fail(r,"Builtin instance property unavailable"); return; }
-        if (!Push(r,Display(name,value,true))) return;
+        if (!Push(r,Display(r,name,value,true))) return;
     }
     bool stopped = false;
     uint32_t visited = 0;
@@ -76,7 +88,7 @@ static void Members(YYTKInterface* y, CInstance* instance, InspectResponse& r, B
         if (r.request.kind == InspectKind::Instance && IsBuiltin(name)) return false;
         if (position++ < r.request.offset) return false;
         if (r.items.size() == InspectorPageSize) { r.hasMore = true; stopped = true; return true; }
-        if (!Push(r,Display(name,*value,false))) { stopped = true; return true; }
+        if (!Push(r,Display(r,name,*value,false))) { stopped = true; return true; }
         return false;
     });
     // OBJECT_NOT_FOUND is the documented full traversal outcome, including empty
@@ -87,12 +99,28 @@ static void Members(YYTKInterface* y, CInstance* instance, InspectResponse& r, B
     // callbacks there is no evidence of a complete empty enumeration: fail closed.
     if (!stopped && !visited && r.items.empty() && r.error.empty()) Fail(r,"No members exposed; empty or unsupported enumeration");
 }
-static CInstance* Resolve(YYTKInterface* y, int32_t id) {
+CInstance* ResolveRunnerInstance(YYTKInterface* y, int32_t id) {
     CInstance* instance = nullptr;
     if (!AurieSuccess(y->GetInstanceObject(id,instance)) || !instance) return nullptr;
     RValue identity; int32_t actual = -1;
     if (!AurieSuccess(y->GetBuiltin("id",instance,NULL_INDEX,identity)) || !Integer(identity,actual,true) || actual != id) return nullptr;
     return instance;
+}
+bool RunnerRoomName(YYTKInterface* y, std::string& room) {
+    RValue index, name;
+    if (!AurieSuccess(y->GetBuiltin("room",nullptr,NULL_INDEX,index)) ||
+        !AurieSuccess(y->CallBuiltinEx(name,"room_get_name",nullptr,nullptr,{index})) || name.m_Kind != VALUE_STRING) return false;
+    const char* text = name.ToCString();
+    if (!text) return false;
+    room = Text(text); return true;
+}
+bool RunnerObjectName(YYTKInterface* y, CInstance* instance, std::string& result) {
+    RValue object, name;
+    if (!AurieSuccess(y->GetBuiltin("object_index",instance,NULL_INDEX,object)) ||
+        !AurieSuccess(y->CallBuiltinEx(name,"object_get_name",nullptr,nullptr,{object})) || name.m_Kind != VALUE_STRING) return false;
+    const char* text = name.ToCString();
+    if (!text) return false;
+    result = Text(text); return true;
 }
 static void Instances(YYTKInterface* y, InspectResponse& r, Budget& budget) {
     RValue total; int32_t count = 0;
@@ -102,37 +130,30 @@ static void Instances(YYTKInterface* y, InspectResponse& r, Budget& budget) {
     uint32_t index = r.request.offset;
     while (index < static_cast<uint32_t>(count) && r.items.size() < InspectorPageSize) {
         if (budget.Expired()) { Truncate(r); return; }
-        RValue found, object, name; int32_t id = -1;
+        RValue found; int32_t id = -1;
         if (!AurieSuccess(y->CallBuiltinEx(found,"instance_find",nullptr,nullptr,{RValue(-3),RValue(static_cast<int32_t>(index))})) || !Integer(found,id,true) || id < 0) {
             Fail(r,"instance_find(all) returned an invalid instance; refresh"); return;
         }
-        auto instance = Resolve(y,id);
+        auto instance = ResolveRunnerInstance(y,id);
         if (!instance) { Fail(r,"Instance no longer exists; refresh"); return; }
-        if (!AurieSuccess(y->GetBuiltin("object_index",instance,NULL_INDEX,object)) ||
-            !AurieSuccess(y->CallBuiltinEx(name,"object_get_name",nullptr,nullptr,{object})) || name.m_Kind != VALUE_STRING) {
-            Fail(r,"Object name unavailable"); return;
-        }
+        std::string objectName;
+        if (!RunnerObjectName(y,instance,objectName)) { Fail(r,"Object name unavailable"); return; }
         if (std::any_of(r.items.begin(),r.items.end(),[id](const InspectItem& item) { return item.id==id; })) { Fail(r,"Duplicate instance ID; refresh"); return; }
-        InspectItem item; item.id = id; item.object = Text(name.ToCString()); item.address = reinterpret_cast<uint64_t>(instance);
+        InspectItem item; item.id = id; item.object = std::move(objectName); item.address = reinterpret_cast<uint64_t>(instance);
         r.items.push_back(std::move(item)); ++index;
     }
     r.hasMore = index < static_cast<uint32_t>(count);
 }
 static void Sample(YYTKInterface* y, InspectResponse& r) {
     Budget budget;
-    RValue room, roomName;
-    if (AurieSuccess(y->GetBuiltin("room",nullptr,NULL_INDEX,room)) &&
-        AurieSuccess(y->CallBuiltinEx(roomName,"room_get_name",nullptr,nullptr,{room})) && roomName.m_Kind == VALUE_STRING) {
-        const char* text = roomName.ToCString();
-        if (text) { r.room=Text(text); r.hasRoom=true; }
-    }
+    r.hasRoom = RunnerRoomName(y,r.room);
     if (budget.Expired()) { Truncate(r); return; }
     if (r.request.kind == InspectKind::Instances) { Instances(y,r,budget); return; }
     CInstance* instance = nullptr;
     if (r.request.kind == InspectKind::Globals) {
         if (!AurieSuccess(y->GetGlobalInstance(&instance)) || !instance) { Fail(r,"Global namespace unavailable"); return; }
     } else {
-        instance = Resolve(y,r.request.target);
+        instance = ResolveRunnerInstance(y,r.request.target);
         if (!instance) { Fail(r,"Instance no longer exists"); return; }
     }
     Members(y,instance,r,budget);
