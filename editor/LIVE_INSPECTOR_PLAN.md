@@ -219,9 +219,11 @@ Synthetic (both backends share them): `editor/runtime/build.sh test` (or `build.
    must be enabled again).
 6. Restore the backed-up DLL and compare installs against the backups.
 
+The scripts and fixture mod used for the VM run are in `editor/tests/live/` (see its README).
+
 | Backend | Status | Card |
 |---|---|---|
-| VM (DELTARUNE) | not yet live-verified | t_30fbe37e |
+| VM (DELTARUNE) | **live-verified 2026-12-15**, all in-scope cases pass (checklist below) | t_30fbe37e |
 | YYC (Dwarf Eats Mountain) | **live-verified 2026-12-15**: all in-scope cases pass except int32 (no int32 field exists in this game); one fix (float32 builtin readback) | t_a7e203cc |
 
 ### YYC results: Dwarf Eats Mountain 1.1.0 (t_a7e203cc)
@@ -300,3 +302,90 @@ investigated further.
 the test values, which were then repaired by hand in `savegame.json`. Before testing writes on
 a game, back up its save and turn off autosave (on DEM: write `oSys.autosaveEnabled=false`
 first). Killing the prefix (`wineserver -k`) skips the save-on-exit.
+
+### VM results: DELTARUNE Chapter 2 (t_30fbe37e)
+
+Setup: DELTARUNE v23 (Steam) under Proton, launched without the Steam client; `RunnerEditor.dll` from this tree
+(including the float32 fix above) in `mods/aurie`. The fixture mod `editor/tests/live/TierBTest`
+was installed for the run. Telemetry: `runnerType:"vm"`, `writeScalars:true`,
+`writeBuiltins:true`. Room `room_dw_city_hacker`. Every write reported backend
+`vm/gml-variable`. Values were driven through `editor/lib/runtime.cjs` (`editor/tests/live/*.cjs`)
+and through the Runner Studio UI (`editor/tests/live/ui.cjs`, real Electron). The installed DLL
+was restored afterwards (sha256 matched) and the fixture removed. Nothing was saved in-game.
+
+**Game sees the writes.** "GML observes" means the fixture's `obj_time` step code read the value
+with the written type (`typeof` + `string`) on the next step and drew it on screen.
+
+- [x] **real**: global `tierb_real` 1.5 → -273.25, and instance `obj_marker.tierb_val`. GML observes.
+  `obj_mainchara.bwspeed` 4 → 12 made Kris walk 164 px in 0.5 s, and he walked into the next
+  NPC trigger.
+- [x] **int32**: global `tierb_i32` → -2147483648, and instance `obj_marker.tierb_i32` → 2147483647.
+  Both stay `int32` and GML observes them. The VM has no int32 cast: `buffer_peek(buffer_s32)`
+  is the only source found. Literals, `ord`, bit operations, `irandom` and similar give `real`.
+- [x] **int64**: global → 9007199254740993 (2^53+1) and instance → INT64_MAX, both exact.
+  `obj_savepoint.mydialoguer` (an int64 game value) → INT64_MIN and back.
+- [x] **bool**: global `tierb_bool`, instance `obj_marker.tierb_bool` and `obj_ch2_city01.noellejoin`.
+  GML observes `bool`.
+- [x] **string**: UTF-8 with quotes and `%` (`héllo wörld ☃ "q" %20`), a 511-byte string, and
+  instance `obj_caterpillarchara.name`. Exact bytes read back and GML observes them.
+- [x] **builtins** on `obj_mainchara`: all 15 applied with a matching readback.
+  - Visible effects in screenshots: `x`/`y` (the camera follows Kris); `image_xscale 4`,
+    `image_angle 45`, `image_alpha 0.5` and `image_blend 255` (a red, rotated, stretched,
+    half-transparent Kris); `visible 0` (Kris hidden).
+  - Motion: `hspeed 3` moved x 525→564, `vspeed -2` moved y, and `speed`/`direction` moved him
+    along the direction. The coupled fields were recomputed. On VM, motion builtins do move the
+    instance, unlike the YYC "Open" note above.
+  - The game overwrites `depth` every step (from y), and `image_index` advanced by
+    `image_speed`. Later refreshes show the game's values, as the plan expects.
+  - Builtin reals are float32 on VM too: `image_alpha 0.9` → 0.8999999761581421 and `x 361.1` →
+    361.1000061035156. Both are `matches:true` with the fix above; dynamic reals stay doubles.
+- [x] **Undo**: every write was restored with a conditional write (expected = readback). The
+  UI's Undo restored five globals and Kris's `x`.
+
+Edge cases:
+
+- [x] **Invalid input:** the editor refuses `abc`, `NaN`, `1e999`, int32 2^31 and `1.5`, int64
+  2^63, bool `1`, and a 512-byte string, all before sending. In the UI the input stays open.
+  Sent raw, the runner returns `type` for `abc`, int32 overflow and bool `yes`. Malformed
+  lines, unknown ops and a builtin on a global get no reply (the connection closes).
+- [x] **Type mismatch:** a real sent as int32, an int32 as real, a string as bool and a
+  reference as real all return `stale`. Nothing is written.
+- [x] **Stale:** the per-step counter `tierb_hits` returns `stale`.
+- [x] **Lifetime:** unknown ID 99999 → `target`. A live ID with the wrong object name →
+  `target`. The fixture marker selected and then destroyed by the game (a Tier B write set
+  `tierb_kill`) → `target` for both dynamic and builtin writes. A missing dynamic variable →
+  `target`, and it is not created. `sprite_index` → `readOnly`.
+- [x] **Room:** a real transition (`room_dw_city_roadblock` → `room_dw_city_hacker` by walking
+  through the door) → `room` for globals and the old Kris. The old Kris ID with the new room
+  name → `target` (the new room's Kris has another ID).
+- [x] **Session:** a wrong nonce → `session`. Reconnecting in the UI returns to read-only with
+  0 editable cells.
+- [x] **Duplicate / rapid:** five parallel sends with one request ID produced one write; the
+  other four, and a later resend, return `duplicate:true`. `status` replays the result, and an
+  unknown ID returns `notFound`. Eight parallel writes with the same expected value: 1 applied,
+  7 `stale`. A 50-write sequential chain: 50/50 applied in ~1.7 s, and GML observed the final
+  value.
+
+**Fixed during the VM run (not VM-specific):**
+
+- Runner Studio layout: with five or more history entries, the explorer squeezed the field
+  table to one row, and the history slid under the explorer footer, which then caught the
+  clicks on the lower Undo buttons. `#runtime-content` now has a min-content height (the
+  explorer scrolls instead), and the field and object lists use a `0px` flex basis with a
+  160 px / 40 px minimum. Regression assertion in `tests/writes.e2e.cjs`.
+- Registry hazard: `build.sh test` ran the relay tests in the default Wine prefix against the
+  shared `~/.cache/runner-studio`. Wine PIDs repeat across prefixes (see the YYC note above), so
+  the tests could delete a running game's `RunnerEditor-<pid>.json`. During this run the live
+  game's entry disappeared, and that is the likely cause. The tests now use a private
+  `RUNNER_STUDIO_RUNTIME_DIR`. `TcpRelay::Stop` deletes the entry only while it still holds its
+  own token (test in `inspector-transport.cpp`).
+
+**Open (follow-ups, not write-path defects):**
+
+- The registry `unixPid` is the **wineserver's** PID, not the game's (Wine evidently serves the
+  `/proc/self/stat` open from wineserver). So a process that exits while its prefix lives on keeps
+  a "live" entry. After DELTARUNE's chapter switch, the launcher's entry still shows up in
+  Connect and times out. Two games in different prefixes with the same Wine PID still share one
+  registry file name.
+- While writes are enabled, the Runtime panel still says "Mode: Read-only inspection" and the
+  workspace header says "Runtime · read-only".

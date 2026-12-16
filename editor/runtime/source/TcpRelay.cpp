@@ -124,6 +124,14 @@ bool WriteAll(const std::wstring& path, const std::string& text) {
     }
     return true;
 }
+bool RegistryHoldsToken(const std::wstring& path, const std::string& token) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    char text[1024]{}; DWORD n = 0;
+    const bool read = ReadFile(file, text, sizeof(text) - 1, &n, nullptr) != FALSE;
+    CloseHandle(file);
+    return read && !token.empty() && std::string_view(text, n).find("\"token\":\"" + token + "\"") != std::string_view::npos;
+}
 bool ConstantTimeEqual(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     unsigned char diff = 0;
@@ -236,7 +244,9 @@ bool TcpRelay::Stop() {
     SetEvent(s.stop);
     if (WaitForSingleObject(s.worker, 1500) != WAIT_OBJECT_0) return false;
     CloseHandle(s.worker); s.worker = nullptr;
-    if (!s.registry.empty()) DeleteFileW(s.registry.c_str());
+    // Wine PIDs repeat across prefixes: another prefix's process with the same PID may have
+    // replaced this entry since Start. Only delete the file while it still carries our token.
+    if (!s.registry.empty() && RegistryHoldsToken(s.registry, s.token)) DeleteFileW(s.registry.c_str());
     s.registry.clear();
     Cleanup(s.listener, s.stop, s.ioEvent, s.wsa);
     return true;

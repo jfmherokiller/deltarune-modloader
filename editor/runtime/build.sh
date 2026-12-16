@@ -8,6 +8,14 @@ CXX=(clang-cl "${CLCOMMON[@]}" /EHsc /O2 /MD /W4 /DNOMINMAX /Fobuild/)
 LIBS=(user32.lib advapi32.lib ws2_32.lib bcrypt.lib)
 if [[ "${1:-}" == test ]]; then
     WINE=${WINE:-wine}
+    # The relay tests publish and delete RunnerEditor-<wine pid>.json. Wine PIDs repeat across
+    # prefixes, so in the shared registry a test could replace or delete the entry of a game
+    # running in another prefix. Tests get a private registry directory instead.
+    if [[ -z ${RUNNER_STUDIO_RUNTIME_DIR:-} ]]; then
+        RUNNER_STUDIO_RUNTIME_DIR=$(mktemp -d "${TMPDIR:-/tmp}/runner-registry-XXXXXX")
+        export RUNNER_STUDIO_RUNTIME_DIR
+        trap 'rm -rf "$RUNNER_STUDIO_RUNTIME_DIR"' EXIT
+    fi
     run() { echo "== $1"; WINEDEBUG=-all "$WINE" "build/$1"; }
     "${CXX[@]}" /std:c++20 tests/native.cpp source/RuntimeBridge.cpp source/TcpRelay.cpp source/InspectorBridge.cpp \
         source/InspectorProtocol.cpp source/ScalarWrite.cpp source/InspectorValue.cpp /Fe:build/native-tests.exe /link "${LINKCOMMON[@]}" "${LIBS[@]}"

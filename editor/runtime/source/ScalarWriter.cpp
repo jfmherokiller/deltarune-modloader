@@ -57,8 +57,9 @@ public:
 };
 
 // VM (bytecode) runners: compiled scripts read variables through the same instance/global
-// tables, so a write is visible to the next bytecode read.
-// TODO(ROADMAP 13, t_30fbe37e): live verification on DELTARUNE (VM) per LIVE_INSPECTOR_PLAN.md.
+// tables, so a write is visible to the next bytecode read. Live-verified on DELTARUNE Chapter 2
+// (VM, Proton; t_30fbe37e): all five types on globals and instances, and all 15 builtins, were
+// observed by GML on the next step, so the shared route needs no override here either.
 class VmScalarBackend final : public GmlVariableBackend {
 public:
     const char* Name() const override { return "vm/gml-variable"; }

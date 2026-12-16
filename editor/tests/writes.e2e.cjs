@@ -143,6 +143,14 @@ test('scalar edits: explicit enable, Enter applies with readback, Escape discard
     await page.waitForFunction(() => document.querySelector('#runtime-write-status').textContent.includes('not written: Value changed in the game'));
     assert.equal(runner.state.globals.party_name[1], 'Susie');
     assert.match(await page.locator('#runtime-fields tr.write-stale').innerText(), /party_name/);
+    // Layout: the history never slides under the explorer footer (the panel grows and the explorer
+    // scrolls instead), and the field list keeps its own scroll box rather than expanding.
+    const layout = await page.evaluate(() => {
+      const content = document.querySelector('#runtime-content'), table = document.querySelector('.runtime-table-scroll');
+      return { overflow: content.scrollHeight - content.clientHeight, table: table.getBoundingClientRect().height };
+    });
+    assert.ok(layout.overflow <= 1, `runtime content overflows its box by ${layout.overflow}px`);
+    assert.ok(layout.table >= 159, `field table is only ${layout.table}px tall`);
     // Builtins on an instance go through the same editor.
     await page.getByRole('button', { name: 'Instances', exact: true }).click();
     await page.getByRole('button', { name: 'Inspect instance 100001', exact: true }).click();

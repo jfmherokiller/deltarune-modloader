@@ -233,6 +233,16 @@ int main(int argc, char** argv) {
             closesocket(s); CHECK(out == "{\"protocol\":3}\n"); CHECK(mutate.Stop());
         }
         CHECK(relay.Stop()); CHECK(GetFileAttributesW(registry.c_str()) == INVALID_FILE_ATTRIBUTES);
+        {   // a process in another Wine prefix with the same PID replaced the entry: Stop leaves it alone
+            TcpRelay first; CHECK(first.Start());
+            const auto file = first.RegistryFile();
+            HANDLE f = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            const std::string other = "{\"protocol\":1,\"pid\":1,\"port\":1,\"token\":\"" + std::string(64, 'c') + "\"}\n";
+            DWORD put = 0; CHECK(f != INVALID_HANDLE_VALUE && WriteFile(f, other.data(), static_cast<DWORD>(other.size()), &put, nullptr));
+            CloseHandle(f);
+            CHECK(first.Stop()); CHECK(GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES);
+            DeleteFileW(file.c_str());
+        }
         CHECK(editor.Stop());
         puts("SYNTHETIC Wine relay tests passed: token, channel, single request line, registry lifetime");
     }

@@ -12,7 +12,11 @@
 .explorer-tabs{display:flex;gap:4px;padding:0 16px 8px;border-bottom:1px solid #3b4048;flex-shrink:0}
 .explorer-tabs button{min-width:84px}
 #runtime-notice{padding:12px 16px;margin:0;background:#333930;color:#ccdcbf;line-height:1.6;overflow-wrap:anywhere;flex-shrink:0}
-#runtime-content{flex:1;min-height:180px;display:flex;padding:12px 16px;gap:16px}
+/* min-content, not a fixed floor: with a long write history the panel would otherwise shrink
+   below its content and the history would slide under the footer; #runtime-explorer scrolls
+   instead. The two lists use a 0px basis (not 0%, which an auto-height parent treats as
+   content) so they count with their min-height, not all their rows. */
+#runtime-content{flex:1;min-height:min-content;display:flex;padding:12px 16px;gap:16px}
 #runtime-content.with-instances{display:grid;grid-template-columns:minmax(150px,30%) minmax(0,1fr)}
 #runtime-instance-browser,.runtime-field-panel{display:flex;flex-direction:column;min-width:0;min-height:0}
 .runtime-field-panel{flex:1}
@@ -23,12 +27,12 @@
 .explorer-filter{display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--muted);flex-shrink:0}
 .explorer-filter input{width:100%}
 #runtime-field-status,#runtime-instance-status{font-size:11px;margin:8px 0;line-height:1.6;flex-shrink:0;overflow-wrap:anywhere}
-#runtime-object-groups{overflow:auto;flex:1;min-height:40px;margin-top:10px}
+#runtime-object-groups{overflow:auto;flex:1 1 0px;min-height:40px;margin-top:10px}
 #runtime-object-groups details{margin-bottom:8px}
 #runtime-object-groups summary{cursor:pointer;color:#c7d8bb;padding:5px 2px;overflow-wrap:anywhere}
 #runtime-object-groups button{display:block;width:100%;text-align:left;margin-top:2px;padding-left:16px;font:12px Consolas,monospace}
 #runtime-object-groups button.selected{background:#414b3b;color:#d0e6be;border-left:2px solid var(--accent)}
-.runtime-table-scroll{flex:1;min-height:80px;overflow:auto;border:1px solid #41464e;background:#24272d}
+.runtime-table-scroll{flex:1 1 0px;min-height:160px;overflow:auto;border:1px solid #41464e;background:#24272d}
 #runtime-fields{width:100%;border-collapse:separate;border-spacing:0;font:11px/1.65 Consolas,monospace;table-layout:fixed;min-width:380px}
 #runtime-fields th{position:sticky;top:0;background:#393e45;color:#c7cdc6;text-align:left;font:11px 'Segoe UI',sans-serif;padding:8px;border-bottom:1px solid #52594e;z-index:1}
 #runtime-fields th:nth-child(1){width:26%}
