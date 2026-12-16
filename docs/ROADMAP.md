@@ -317,8 +317,10 @@ BepInEx sits on top of its runtime libraries.
     t_122b9bb5 (task 44) and t_33d62c8a (Tier B writes); t_d740db12 for sprites/sounds (liveAssets).
 17. **[feature] M: arrays/structs, watches, freezes** (inspector tiers C/D).
 18. **[bug] S: unload safety.** The pipe workers are pinned until exit because YYToolkit's callback
-    vector has no dispatch/removal synchronization (see YYToolkit task 21). Keep "disconnect only"
-    until that is fixed.
+    vector had no dispatch/removal synchronization (YYToolkit task 21). Task 21 is now fixed:
+    removing callbacks is safe at any time. What is still missing is a wait for a callback
+    invocation that is already running on the game thread when the plugin unloads. Keep
+    "disconnect only" until that exists.
 19. **[feature] L: GMEdit integration** (roadmap item 5 in `ARCHITECTURE.md`).
 
 ## YYToolkit / Aurie (upstream)
@@ -326,12 +328,19 @@ BepInEx sits on top of its runtime libraries.
 20. **[feature] S: review state.** PRs #85–#89 and #91, plus issue #90, are waiting for review.
     Upstream has not merged anything since February. Keep the fork `deltarune` branch as the
     integration branch.
-21. **[bug] M: callback dispatch vs `RemoveCallback`/unload race.** `YkDispatchCallbacks`
-    (`MI.hpp`) range-iterates `m_RegisteredCallbacks` on the game thread. `YkRemoveCallbackFromList`
-    (`std::erase_if`) and `YkAddToCallbackList` (`emplace_back` + `sort`) modify it with no lock,
-    as confirmed in the `experimental` source. Removing or adding a callback from another thread,
-    or from inside a callback, invalidates the iterator. A lock plus deferred removal during
-    dispatch would fix it.
+21. ~~**[bug] M: callback dispatch vs `RemoveCallback`/unload race.**~~ Done (2026-12-15, fork
+    `deltarune` d83ab0e): `m_RegisteredCallbacks` is now a `YkCallbackList`
+    (`MI_CallbackList.hpp`). Every container access takes an SRWLOCK that is never held while a
+    user callback runs. While any dispatch runs, removals (`RemoveCallback`, module unload) only
+    mark entries dead and additions are queued; dispatch walks by index, and the last dispatcher
+    applies the changes, also when a callback throws. A removed callback never starts after
+    `RemoveCallback` returns; one added mid-dispatch first runs on the next dispatch. Equal
+    priorities keep registration order. Public interface unchanged.
+    `YYToolkit/tests/callback_list_test.cpp` (self-removal, nested dispatch, unload mid-dispatch,
+    thread stress) runs in `tools/ci_linux.sh plugin-tests` under ASan/UBSan, TSan and clang-cl +
+    wine. Checked in-game (Chapter 5, ~1500 steps, `EVENT_OBJECT_CALL` firing at the usual rate).
+    It does not wait for an invocation already running on another thread, so task 18 still needs
+    that before freeing a plugin's code.
 22. **[bug] S: `EnumInstanceMembers` returns `AURIE_OBJECT_NOT_FOUND` after a full enumeration.**
     Probe log: `members=2565`, status `OBJECT_NOT_FOUND`. Callers cannot tell "empty" from
     "finished". Document it, or return success when the callback never asked to stop.
@@ -597,7 +606,7 @@ How:
 
 | Work | Where | Why |
 |---|---|---|
-| Callback dispatch race (task 21) | upstream PR, once the open ones get a response | bug in YYToolkit itself |
+| Callback dispatch race (task 21, fixed on the fork: d83ab0e) | upstream PR, once the open ones get a response | bug in YYToolkit itself |
 | `EnumInstanceMembers` status (task 22) | upstream issue first | behaviour change; maintainer's call |
 | `YYTK_MINOR` bump + feature query (task 25) | upstream PR together with #91 | only matters once new methods exist |
 | Script lookup/hook API (task 24) | upstream issue with `script_hooks.hpp` as the reference; PR only if wanted | large, opinionated API |

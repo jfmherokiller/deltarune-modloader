@@ -31,11 +31,25 @@ plugin_tests() {
     modloader/modhost/build.sh test
     endstep
 
+    # YYToolkit fork: callback dispatch vs add/remove race (ROADMAP 21). Host build under ASan/UBSan
+    # and TSan; the SRWLOCK (Windows) path runs under wine in the next step.
+    step "YYToolkit callback list test (native, sanitizers)"
+    mkdir -p out/ci
+    CBTEST=external/YYToolkit/YYToolkit/tests/callback_list_test.cpp
+    "${CXX:-c++}" -std=c++20 -Wall -Wextra -O1 -g -fsanitize=address,undefined "$CBTEST" -pthread -o out/ci/callback-list-asan
+    out/ci/callback-list-asan
+    "${CXX:-c++}" -std=c++20 -Wall -Wextra -O1 -g -fsanitize=thread "$CBTEST" -pthread -o out/ci/callback-list-tsan
+    out/ci/callback-list-tsan
+    endstep
+
     step "plugin DLL load tests under wine"
     source tools/clang-cl-env.sh
     mkdir -p out/ci
     clang-cl "${CLCOMMON[@]}" /O1 /MD /W3 /D_CRT_SECURE_NO_WARNINGS /Foout/ci/ tools/ci/dll_smoke.c \
         /Fe:out/ci/dll_smoke.exe /link "${LINKCOMMON[@]}"
+    clang-cl "${CLCOMMON[@]}" /std:c++latest /EHsc /O1 /MD /W3 /Foout/ci/ "$CBTEST" \
+        /Fe:out/ci/callback_list_test.exe /link "${LINKCOMMON[@]}"
+    "$WINE" out/ci/callback_list_test.exe
     smoke() { "$WINE" out/ci/dll_smoke.exe "$@"; }
     # No mods\ folder next to dll_smoke.exe, so the proxy's DllMain stays inert.
     smoke modloader/build/version.dll GetFileVersionInfoW GetFileVersionInfoSizeW VerQueryValueW --version-proxy
