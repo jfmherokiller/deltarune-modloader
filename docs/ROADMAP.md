@@ -344,9 +344,17 @@ BepInEx sits on top of its runtime libraries.
     wine. Checked in-game (Chapter 5, ~1500 steps, `EVENT_OBJECT_CALL` firing at the usual rate).
     It does not wait for an invocation already running on another thread, so task 18 still needs
     that before freeing a plugin's code.
-22. **[bug] S: `EnumInstanceMembers` returns `AURIE_OBJECT_NOT_FOUND` after a full enumeration.**
-    Probe log: `members=2565`, status `OBJECT_NOT_FOUND`. Callers cannot tell "empty" from
-    "finished". Document it, or return success when the callback never asked to stop.
+22. ~~**[bug] S: `EnumInstanceMembers` returns `AURIE_OBJECT_NOT_FOUND` after a full enumeration.**~~
+    Done (2026-12-17, fork `deltarune` 25d65ea): a full traversal, an instance with no members and
+    an early stop (callback returned true) all return `AURIE_SUCCESS`; a failing member lookup
+    returns its own error and no callback runs after it; a non-object `Instance` is still
+    `AURIE_INVALID_PARAMETER`. Contract documented on the interface. The walk is
+    `MI_EnumMembers.hpp`, tested by `YYToolkit/tests/enum_members_test.cpp` in
+    `tools/ci_linux.sh plugin-tests` (ASan/UBSan and clang-cl + wine). Also fixed: the
+    `variable_struct_get_names` fallback started the walk with null names and freed the name array
+    early. The live inspector now treats only `AURIE_SUCCESS` as a complete enumeration (an empty
+    instance is an empty page). Original probe log: `members=2565`, status `OBJECT_NOT_FOUND`.
+    Not re-checked in a game yet.
 23. **[bug] Aurie #23.** Modules that call Aurie from CRT init fail to load under Wine. Workaround
     in our plugins: no static `RValue`.
 24. **[feature] M: public script lookup/hook API** (`script_hooks.hpp` is the reference) and a public
@@ -610,7 +618,7 @@ How:
 | Work | Where | Why |
 |---|---|---|
 | Callback dispatch race (task 21, fixed on the fork: d83ab0e) | upstream PR, once the open ones get a response | bug in YYToolkit itself |
-| `EnumInstanceMembers` status (task 22) | upstream issue first | behaviour change; maintainer's call |
+| `EnumInstanceMembers` status (task 22, fixed on the fork: 25d65ea) | upstream issue first | behaviour change; maintainer's call |
 | `YYTK_MINOR` bump + feature query (task 25) | upstream PR together with #91 | only matters once new methods exist |
 | Script lookup/hook API (task 24) | upstream issue with `script_hooks.hpp` as the reference; PR only if wanted | large, opinionated API |
 | Aurie #23 fix | upstream PR if the maintainer picks an approach | design choice in Aurie |

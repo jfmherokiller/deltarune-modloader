@@ -61,7 +61,7 @@ struct Fake : YYTKInterface {
         }
         return AURIE_OBJECT_NOT_FOUND;
     }
-    AurieStatus EnumInstanceMembers(RValue, std::function<bool(const char*, RValue*)>) override { return AURIE_OBJECT_NOT_FOUND; }
+    AurieStatus EnumInstanceMembers(RValue, std::function<bool(const char*, RValue*)>) override { return AURIE_SUCCESS; }   // empty enumeration (YYToolkit ROADMAP 22 contract)
 };
 static const std::string Nonce = "0123456789abcdef0123456789abcdef";
 static MutateRequest Write(std::string id, int32_t target, std::string name, std::string type, std::string expected, std::string value, bool builtin = false) {

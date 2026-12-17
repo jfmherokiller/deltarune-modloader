@@ -40,6 +40,10 @@ plugin_tests() {
     out/ci/callback-list-asan
     "${CXX:-c++}" -std=c++20 -Wall -Wextra -O1 -g -fsanitize=thread "$CBTEST" -pthread -o out/ci/callback-list-tsan
     out/ci/callback-list-tsan
+    # EnumInstanceMembers end-of-enumeration status (ROADMAP 22).
+    ENTEST=external/YYToolkit/YYToolkit/tests/enum_members_test.cpp
+    "${CXX:-c++}" -std=c++20 -Wall -Wextra -O1 -g -fsanitize=address,undefined "$ENTEST" -o out/ci/enum-members-asan
+    out/ci/enum-members-asan
     endstep
 
     step "plugin DLL load tests under wine"
@@ -50,6 +54,9 @@ plugin_tests() {
     clang-cl "${CLCOMMON[@]}" /std:c++latest /EHsc /O1 /MD /W3 /Foout/ci/ "$CBTEST" \
         /Fe:out/ci/callback_list_test.exe /link "${LINKCOMMON[@]}"
     "$WINE" out/ci/callback_list_test.exe
+    clang-cl "${CLCOMMON[@]}" /std:c++latest /EHsc /O1 /MD /W3 /Foout/ci/ "$ENTEST" \
+        /Fe:out/ci/enum_members_test.exe /link "${LINKCOMMON[@]}"
+    "$WINE" out/ci/enum_members_test.exe
     smoke() { "$WINE" out/ci/dll_smoke.exe "$@"; }
     # No mods\ folder next to dll_smoke.exe, so the proxy's DllMain stays inert.
     smoke modloader/build/version.dll GetFileVersionInfoW GetFileVersionInfoSizeW VerQueryValueW --version-proxy

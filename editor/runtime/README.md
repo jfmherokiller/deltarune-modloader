@@ -180,10 +180,12 @@ budget exhaustion before any progress is an explicit error, not an empty-more lo
 ### Sampling evidence and limits
 
 * Globals use `GetGlobalInstance` and `EnumInstanceMembers` and read the callback's
-  RValue fields directly. `OBJECT_NOT_FOUND` after callbacks is the documented full
-  traversal result; a callback returns true to stop. An empty/no-callback result
-  without any builtin rows is ambiguous in the pinned fork (empty versus failed
-  first lookup), so it reports an explicit unavailable/empty-enumeration error.
+  RValue fields directly. A callback returns true to stop. On the pinned fork
+  (YYToolkit ROADMAP 22) `AURIE_SUCCESS` is returned for a full traversal, an empty
+  instance (no callbacks) and an early stop, so an empty instance is an empty page;
+  any other status is reported as an error. A pre-fix YYToolkit returns
+  `OBJECT_NOT_FOUND` after a full traversal, which is the same status as a failed
+  member lookup, so the sampler rejects it instead of guessing.
 * Instances use `instance_number(-3)` and `instance_find(-3,index)` (`all`), then
   re-resolve each ID through `GetInstanceObject`, verify its builtin `id`, and obtain
   its object name through `GetBuiltin("object_index")` plus `object_get_name`.

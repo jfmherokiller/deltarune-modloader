@@ -91,13 +91,11 @@ static void Members(YYTKInterface* y, CInstance* instance, InspectResponse& r, B
         if (!Push(r,Display(r,name,*value,false))) { stopped = true; return true; }
         return false;
     });
-    // OBJECT_NOT_FOUND is the documented full traversal outcome, including empty
-    // instances; SUCCESS requires our callback to have explicitly stopped it.
-    if (!stopped && status != AURIE_OBJECT_NOT_FOUND) Fail(r,"Member enumeration unavailable or incomplete");
-    if (stopped && !AurieSuccess(status)) Fail(r,"Member enumeration failed");
-    // YYTK also uses OBJECT_NOT_FOUND for a failed first member lookup. With no
-    // callbacks there is no evidence of a complete empty enumeration: fail closed.
-    if (!stopped && !visited && r.items.empty() && r.error.empty()) Fail(r,"No members exposed; empty or unsupported enumeration");
+    // Fork contract (YYToolkit ROADMAP 22): SUCCESS for a full traversal, an empty
+    // instance (no callbacks) and an early stop; anything else is a real error. A
+    // pre-fix YYToolkit returns OBJECT_NOT_FOUND after a full traversal, which is the
+    // same status as a failed member lookup, so it is rejected rather than guessed at.
+    if (!AurieSuccess(status)) Fail(r,stopped ? "Member enumeration failed" : "Member enumeration unavailable or incomplete");
 }
 CInstance* ResolveRunnerInstance(YYTKInterface* y, int32_t id) {
     CInstance* instance = nullptr;

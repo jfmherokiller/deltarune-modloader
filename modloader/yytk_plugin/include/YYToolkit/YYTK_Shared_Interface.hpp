@@ -134,7 +134,13 @@ namespace YYTK
 		 * \brief Enumerates the members for a given GameMaker struct / instance pointer.
 		 * \param Instance An RValue of type VALUE_OBJECT.
 		 * \param EnumFunction A callback function called for each top-level member of the struct.
-		 * \return AURIE_SUCCESS on success. AURIE_OBJECT_NOT_FOUND if EnumFunction returned false for all members.
+		 *        Return true to stop the enumeration early, false to continue.
+		 * \return AURIE_SUCCESS when the enumeration ran to the end (every member was passed to EnumFunction),
+		 *         including an instance with no members (EnumFunction is then never called), and also when
+		 *         EnumFunction returned true to stop early. AURIE_INVALID_PARAMETER if Instance is not VALUE_OBJECT.
+		 *         Any other status is an error from reading the member list or a member (for example
+		 *         AURIE_EXTERNAL_ERROR, AURIE_OBJECT_NOT_FOUND, AURIE_ACCESS_DENIED); EnumFunction is not called again after it.
+		 *         Builds before the fork's ROADMAP 22 fix returned AURIE_OBJECT_NOT_FOUND after a full enumeration.
 		 */
 		virtual Aurie::AurieStatus EnumInstanceMembers(
 			IN RValue Instance,

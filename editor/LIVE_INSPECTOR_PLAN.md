@@ -77,9 +77,10 @@ remain read-only/unsupported unless a specific adapter safely exposes them.
 - Built-in instance properties such as x/y are not ordinary dynamic members:
   the current fork rejects them through `GetInstanceMember`. Resolve their metadata
   and setter through the built-in interface instead.
-- Returning `AURIE_OBJECT_NOT_FOUND` after a full enumeration can mean no callback
-  requested early termination; distinguish this from an empty enumeration by
-  following the documented callback contract, not by flattening all statuses.
+- `EnumInstanceMembers` returns `AURIE_SUCCESS` for a full traversal, an empty
+  instance and an early stop on the pinned fork (YYToolkit ROADMAP 22); any other
+  status is an error. Pre-fix builds returned `AURIE_OBJECT_NOT_FOUND` after a full
+  traversal, the same status as a failed lookup, so the sampler rejects it.
 
 ## Implementation boundaries
 

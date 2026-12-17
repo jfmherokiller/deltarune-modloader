@@ -14,7 +14,8 @@ struct Fake : YYTKInterface {
     CInstance global{0}, live{100001};
     std::vector<std::pair<std::string,RValue>> members;
     int reads = 0, callbacks = 0, count = 1;
-    bool dead = false, slow = false, failEnum = false, fault = false;
+    bool dead = false, slow = false, failEnum = false, fault = false, legacyEnd = false;
+    int failLookupAt = -1;
     AurieStatus GetGlobalInstance(CInstance** p) override { *p=&global; return AURIE_SUCCESS; }
     AurieStatus GetInstanceObject(int32_t id,CInstance*& p) override {
         p = !dead && id == live.id ? &live : nullptr; return p ? AURIE_SUCCESS : AURIE_OBJECT_NOT_FOUND;
@@ -35,8 +36,14 @@ struct Fake : YYTKInterface {
     }
     AurieStatus EnumInstanceMembers(RValue,std::function<bool(const char*,RValue*)> fn) override {
         if(failEnum) return AURIE_ACCESS_DENIED;
-        for (auto& entry : members) { ++callbacks; if(slow) Sleep(6); if(fn(entry.first.c_str(),&entry.second)) return AURIE_SUCCESS; }
-        return AURIE_OBJECT_NOT_FOUND;
+        // Fork contract (YYToolkit ROADMAP 22): SUCCESS on completion, empty, or early
+        // stop; a failed member lookup returns its error. legacyEnd models a pre-fix build.
+        int index = 0;
+        for (auto& entry : members) {
+            if (index++ == failLookupAt) return AURIE_OBJECT_NOT_FOUND;
+            ++callbacks; if(slow) Sleep(6); if(fn(entry.first.c_str(),&entry.second)) return AURIE_SUCCESS;
+        }
+        return legacyEnd ? AURIE_OBJECT_NOT_FOUND : AURIE_SUCCESS;
     }
 };
 int main() {
@@ -59,9 +66,23 @@ int main() {
         CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
     }
     f.members.clear();
+    // Empty instance: SUCCESS with no callbacks is a complete, empty enumeration.
+    CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
+    CHECK(r.error.empty() && r.items.empty() && !r.hasMore);
+    // A pre-fix YYToolkit's OBJECT_NOT_FOUND end status is indistinguishable from a
+    // failed lookup, so it is rejected (empty or not).
+    f.legacyEnd=true;
     CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
     CHECK(!r.error.empty() && r.items.empty() && !r.hasMore);
+    f.members.push_back({"exact",exact});
+    CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
+    CHECK(!r.error.empty() && r.items.empty() && !r.hasMore); f.legacyEnd=false;
+    f.members.clear();
     for(int i=0;i<100;++i) f.members.push_back({"member"+std::to_string(i),RValue(i)});
+    // A lookup failure part-way through is an error, not a short complete page.
+    f.failLookupAt=10;
+    CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
+    CHECK(!r.error.empty() && r.items.empty() && !r.hasMore); f.failLookupAt=-1;
     CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
     CHECK(r.error.empty() && r.items.size()==64 && r.hasMore);
     CHECK(SampleInspector(&f,{InspectKind::Globals,-1,64},r));
