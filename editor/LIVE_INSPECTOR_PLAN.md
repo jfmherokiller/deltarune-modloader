@@ -392,3 +392,19 @@ Edge cases:
   registry file name.
 - While writes are enabled, the Runtime panel still says "Mode: Read-only inspection" and the
   workspace header says "Runtime · read-only".
+
+## Combined Scripts + Tier B session (ROADMAP 64)
+
+**Pass, 2026-12-17 (`t_6c973dc4`):** DELTARUNE Chapter 2 under Proton (VM) ran the post-task-15
+`RunnerEditor.dll` with the disposable `TierBTest` fixture. In one real Runner Studio/Electron
+connection, the tester enabled writes and changed `global.tierb_real` from `1.5` to `3.25`; the
+runner returned `global.tierb_real = 3.25 (read back)`. Conditional Undo returned it to `1.5`,
+which a fresh inspector read confirmed. Without disconnecting, the **Scripts** tab showed 48
+counted rows: `gml_Script___view_get` had 54,094 calls (other observed rows included `i_ex`,
+`scr_debug`, `button1_p`, and `scr_is_switch_os`). VM has no native address in this snapshot,
+so those cells correctly showed `—`.
+
+Afterward, the game was stopped, `mods/TierBTest` was removed, and `mods/aurie/RunnerEditor.dll`
+was restored byte-for-byte to SHA-256
+`f65dc244246e8b84c336a45e74d653a00022ab7a81fe38c5d94d4b5076e01232`. The durable original-DLL
+backup is outside the repository at `/mnt/steamdrive/DeltaRune-backups/2026-12-17-task64-combined-smoke/`.

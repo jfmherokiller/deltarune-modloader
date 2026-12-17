@@ -682,11 +682,13 @@ Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df76
     family (`runner_scan.py --sweep`). When one is available, run the sweep and `RE/14`-style
     anchor checks, then add its offset table to `runner_family.hpp`. No card yet.
 
-64. **[test] S: one real Runner Studio combined session.** On either a VM or YYC game, connect to
-    the post-task-15 bridge, enable Tier B writes, make and read back one disposable scalar edit,
-    then open **Scripts** in that same connection and verify a live call-count row (and its native
-    address on YYC). Restore the game install and fixture afterwards. Record the runner, game and
-    observed row in `editor/LIVE_INSPECTOR_PLAN.md`.
+64. ~~**[test] S: one real Runner Studio combined session.**~~ **Done (2026-12-17,
+    t_6c973dc4):** on DELTARUNE Chapter 2 (VM, Proton), one Runner Studio connection enabled
+    Tier B writes, changed disposable `global.tierb_real` 1.5 → 3.25 with same-turn readback,
+    and conditionally restored it to 1.5. In that **same connection**, the Scripts tab showed
+    48 counted rows; `gml_Script___view_get` had 54,094 calls (VM supplies no native address).
+    The test DLL and `TierBTest` fixture were removed and the prior DLL's SHA-256 was restored.
+    Full record: [`editor/LIVE_INSPECTOR_PLAN.md`](../editor/LIVE_INSPECTOR_PLAN.md#combined-scripts--tier-b-session-roadmap-64).
 65. **[bug] S: Wine Runner Studio registry identity and write-mode labels.** The registry uses
     wineserver's Unix PID/start time, so exited games and different prefixes can collide; obtain
     the actual game-process identity or preserve a collision-proof scoped registry entry. While
