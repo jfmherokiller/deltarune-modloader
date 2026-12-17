@@ -210,6 +210,12 @@ namespace yyc::vm
 		// String-xref finder shared with ModHost (modloader/include/image_scan.hpp).
 		using modloader::image::FunctionReferencing;
 
+		// VM::Exec(CCode*, self, other, RValue* result, locals, argc, RValue* args, int, void*):
+		// the native -> VM entry, the only function referencing "script = %s\n". Present on YYC
+		// runners too (their embedded VM). It copies `args` onto its own VM stack, pads them to
+		// the code's argument count and copies them back when the code returns.
+		inline PFN_Exec FindExec() { return reinterpret_cast<PFN_Exec>(FunctionReferencing("script = %s\n")); }
+
 		// Points a freshly pushed frame at the stub, saving what VM_PushFrame set.
 		inline void EnterStub(Frame& f, void* vm)
 		{
@@ -691,7 +697,7 @@ namespace yyc::vm
 				VMExec_Handlers, VMExec_PcToIndex })
 				if (!StoresDisp(s.target, 0x400, (uint32_t)off))
 					return s.replaceHooks = Aurie::AURIE_MODULE_INTERNAL_ERROR;
-			s.execTarget = FunctionReferencing("script = %s\n");
+			s.execTarget = reinterpret_cast<void*>(FindExec());
 			if (!s.execTarget)
 				return s.replaceHooks = Aurie::AURIE_OBJECT_NOT_FOUND;
 			s.stubHandlers[0] = s.retTarget;   // its detour (HkRet) dispatches to StubRet

@@ -2,12 +2,18 @@
 //
 // Compiled into every plugin that uses gml_runtime.hpp; only the copy in the first plugin whose
 // gmlrt::Init runs is used (it publishes the Aurie interface "GmlRuntime"), the others attach.
-// It owns the three things that must exist once per game process:
+// It owns the things that must exist once per game process:
 //   - the CLR (ClrHost: hostfxr cannot host a second runtime in one process),
 //   - the linker (gmlo::Linker: link cache, and the runner string table it appends to),
-//   - the compile cache (source text -> linked code).
+//   - the compile cache (source text -> linked code),
+//   - the live replacements (ROADMAP 42): which script or code entry runs which linked code,
+//     so that any plugin can revert them in any order.
+// Needs modloader/yyc_interop/include on the include path (script_hooks.hpp).
 #include <gml_runtime.hpp>
+#include <script_hooks.hpp>
+#include <runner_file_io.hpp>
 #include "ClrHost.hpp"
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -55,11 +61,45 @@ namespace gmlrt
 
 		void Send(TextFn fn, void* user, const std::string& text) { if (fn) fn(user, text.data(), text.size()); }
 
+		class Runtime;
+
+		// A code entry (object event, ...) that live replacements patch in place: the game's own
+		// field values, and the replacements applied to it (the newest, last, runs).
+		struct LiveEntry;
+		struct CodePatch
+		{
+			uint8_t* target = nullptr;   // the runner's CCode
+			void* vmBuffer = nullptr;
+			void* debugInfo = nullptr;
+			void* compiledFn = nullptr;
+			int32_t offset = 0, locals = 0, args = 0;
+			std::vector<LiveEntry*> stack;
+		};
+
+		// One live replacement. Entries are reused after a revert, never freed: a script call
+		// still running when it is reverted may hold the pointer (as gm::Replace's `user`).
+		struct LiveEntry
+		{
+			Runtime* runtime = nullptr;
+			int id = 0;
+			bool script = false;
+			std::string target;
+			gmlo::Linked* code = nullptr;
+			CodePatch* patch = nullptr;   // code entries
+		};
+
+		bool IsScriptTarget(const std::string& t)
+		{
+			return t.rfind("gml_", 0) != 0 || t.rfind("gml_Script_", 0) == 0;
+		}
+
+		std::string StatusText(Aurie::AurieStatus st) { return Aurie::AurieStatusToString(st); }
+
 		class Runtime final : public GmlRuntimeInterface
 		{
 		public:
-			Runtime(YYTKInterface* yytk, const Options& o)
-				: m_Yytk(yytk),
+			Runtime(Aurie::AurieModule* module, YYTKInterface* yytk, const Options& o)
+				: m_Module(module), m_Yytk(yytk),
 				  m_CompilerDirW(o.compilerDir.empty() ? DefaultCompilerDir() : o.compilerDir),
 				  m_CompilerDir(Narrow(m_CompilerDirW)),
 				  m_DataWin(o.dataWin.empty() ? DefaultDataWin() : o.dataWin)
@@ -167,7 +207,78 @@ namespace gmlrt
 				s.ownerModule = m_Owner;
 			}
 
+			bool RunScript(gmlo::Linked* code, CInstance* self, CInstance* other, int argc, RValue* args,
+				RValue* result, TextFn err, void* user) override
+			{
+				std::string e;
+				if (!result) { Send(err, user, "no result"); return false; }
+				*result = RValue();
+				const bool ok = RunScriptImpl(code, self, other, argc, args, result, e);
+				if (!ok) Send(err, user, e);
+				return ok;
+			}
+
+			int Replace(const char* target, gmlo::Linked* code, TextFn err, void* user) override
+			{
+				std::string e;
+				const int id = ReplaceImpl(target ? target : "", code, e);
+				if (!id) Send(err, user, e);
+				return id;
+			}
+
+			bool Revert(int id, TextFn err, void* user) override
+			{
+				std::string e;
+				const bool ok = RevertImpl(id, e);
+				if (!ok) Send(err, user, e);
+				return ok;
+			}
+
+			void GetLiveStats(LiveStats& s) override
+			{
+				s = {};
+				for (auto& [id, e] : m_Live) (e->script ? s.activeScripts : s.activeCode)++;
+				for (auto& [cc, p] : m_Patches) s.patchedCode += !p.stack.empty();
+				s.codeEntries = m_CodeByName.size();
+				s.applied = m_Applied;
+				s.reverted = m_Reverted;
+				s.scriptRuns = m_ScriptRuns;
+			}
+
+			// gm::Replace callback of a live script replacement: runs the linked code as the body.
+			static bool ScriptCall(const gm::ScriptCall& call, RValue& result, void* user)
+			{
+				auto* e = static_cast<LiveEntry*>(user);
+				gmlo::Linked* code = e->code;   // read once: the entry may be reverted and reused meanwhile
+				Runtime* rt = e->runtime;
+				if (!code || !rt->m_Exec) return false;
+				rt->m_ScriptRuns++;
+				CInstance* self = call.self;
+				if (!self) rt->m_Yytk->GetGlobalInstance(&self);
+				CInstance* other = call.other ? call.other : self;
+				if (call.args || call.argc <= 0 || !call.argv)
+				{
+					rt->m_Exec(code->ccode, self, other, &result, nullptr, call.argc > 0 && call.args ? call.argc : 0,
+						call.args, nullptr, nullptr);
+					return true;
+				}
+				// YYC: the caller passes an array of pointers; VM::Exec wants the values in a row.
+				// The values are moved in and back bit for bit, so ownership stays with the caller
+				// (VM::Exec copies the arguments back after the code ran, also ones it assigned).
+				struct alignas(16) Raw { unsigned char bytes[sizeof(RValue)]; };
+				Raw fixed[16];
+				std::vector<Raw> big;
+				Raw* flat = fixed;
+				if (call.argc > 16) { big.resize(call.argc); flat = big.data(); }
+				for (int i = 0; i < call.argc; i++) memcpy(&flat[i], (const void*)call.argv[i], sizeof(RValue));
+				rt->m_Exec(code->ccode, self, other, &result, nullptr, call.argc, reinterpret_cast<RValue*>(flat),
+					nullptr, nullptr);
+				for (int i = 0; i < call.argc; i++) memcpy((void*)call.argv[i], &flat[i], sizeof(RValue));
+				return true;
+			}
+
 		private:
+			Aurie::AurieModule* m_Module;
 			YYTKInterface* m_Yytk;
 			std::wstring m_CompilerDirW;
 			std::string m_CompilerDir, m_DataWin;
@@ -182,6 +293,18 @@ namespace gmlrt
 			std::unique_ptr<gmlo::Linker> m_Linker;
 			uint32_t m_RunnerStrings = 0;
 			std::unordered_map<std::string, gmlo::Linked*> m_BySource;   // never freed, like the linked code
+			// live replacement (game thread)
+			yyc::vm::detail::PFN_Exec m_Exec = nullptr;
+			bool m_ExecTried = false;
+			std::vector<std::unique_ptr<LiveEntry>> m_Entries;   // every entry ever made, reused
+			std::vector<LiveEntry*> m_FreeEntries;
+			std::unordered_map<int, LiveEntry*> m_Live;           // id -> active replacement
+			std::unordered_map<uint8_t*, CodePatch> m_Patches;    // node-based: CodePatch* stay valid
+			std::unordered_map<std::string, uint8_t*> m_CodeByName;
+			bool m_CodeListRead = false;
+			std::string m_CodeListError;
+			int m_NextId = 1;
+			uint64_t m_Applied = 0, m_Reverted = 0, m_ScriptRuns = 0;
 
 			void SetInfo(std::string info) { std::lock_guard lock(m_InfoLock); m_Info = std::move(info); }
 
@@ -264,6 +387,165 @@ namespace gmlrt
 				if (!self) m_Yytk->GetGlobalInstance(&self);
 				return m_Linker->Run(code, self, other ? other : self, *result, err);
 			}
+
+			// ---- live replacement --------------------------------------------------------
+
+			bool ResolveExec(std::string& err)
+			{
+				if (!m_ExecTried)
+				{
+					m_ExecTried = true;
+					m_Exec = yyc::vm::detail::FindExec();
+				}
+				if (!m_Exec) err = "VM::Exec not found (no function references \"script = %s\\n\")";
+				return m_Exec != nullptr;
+			}
+
+			// Linked code as a function body: VM::Exec(code, self, other, result, locals = new,
+			// argc, args) is how the runner itself starts a function from native code
+			// (script_execute); Code_Execute would pass the interpreter's current arguments instead.
+			bool RunScriptImpl(gmlo::Linked* code, CInstance* self, CInstance* other, int argc, RValue* args,
+				RValue* result, std::string& err)
+			{
+				if (!code || !code->ccode) { err = "no linked code"; return false; }
+				if (argc < 0 || (argc > 0 && !args)) { err = "bad arguments"; return false; }
+				if (!ReadyImpl(err) || !ResolveExec(err)) return false;
+				if (!self) m_Yytk->GetGlobalInstance(&self);
+				m_Exec(code->ccode, self, other ? other : self, result, nullptr, argc, args, nullptr, nullptr);
+				return true;
+			}
+
+			// name -> CCode from the runner's CCode list (filled when data.win loads).
+			bool ReadCodeList(std::string& err)
+			{
+				if (!m_CodeListRead)
+				{
+					m_CodeListRead = true;
+					std::string why;
+					auto** head = reinterpret_cast<CCode**>(modloader::runner::ResolveCodeListHead(why));
+					if (!head) m_CodeListError = "the runner's CCode list was not found (" + why + ")";
+					else if (!*head || !(*head)->m_Name || strncmp((*head)->m_Name, "gml_", 4) != 0)
+						m_CodeListError = "the CCode list head does not hold named code";
+					else
+						for (CCode* c = *head; c && m_CodeByName.size() < 1000000; c = c->m_Next)
+							if (c->m_Name) m_CodeByName.emplace(c->m_Name, reinterpret_cast<uint8_t*>(c));
+				}
+				if (m_CodeByName.empty()) err = m_CodeListError;
+				return !m_CodeByName.empty();
+			}
+
+			// Points the code entry at its newest replacement, or back at its own code.
+			static void WritePatch(CodePatch& p)
+			{
+				uint8_t* t = p.target;
+				if (p.stack.empty())
+				{
+					*(void**)(t + gmlo::kCCodeVmBuffer) = p.vmBuffer;
+					*(void**)(t + gmlo::kCCodeDebugInfo) = p.debugInfo;
+					*(void**)(t + gmlo::kCCodeCompiledFn) = p.compiledFn;
+					*(int32_t*)(t + gmlo::kCCodeOffset) = p.offset;
+					*(int32_t*)(t + gmlo::kCCodeLocals) = p.locals;
+					*(int32_t*)(t + gmlo::kCCodeArgs) = p.args;
+					return;
+				}
+				const auto* l = static_cast<const uint8_t*>(p.stack.back()->code->ccode);
+				*(void**)(t + gmlo::kCCodeVmBuffer) = *(void* const*)(l + gmlo::kCCodeVmBuffer);
+				*(void**)(t + gmlo::kCCodeDebugInfo) = nullptr;    // line info of the game's buffer
+				*(void**)(t + gmlo::kCCodeCompiledFn) = nullptr;   // YYC: null selects the VM path
+				*(int32_t*)(t + gmlo::kCCodeOffset) = 0;           // entry pc
+				*(int32_t*)(t + gmlo::kCCodeLocals) = *(const int32_t*)(l + gmlo::kCCodeLocals);
+				*(int32_t*)(t + gmlo::kCCodeArgs) = *(const int32_t*)(l + gmlo::kCCodeArgs);
+			}
+
+			CodePatch* PatchFor(const std::string& name, std::string& err)
+			{
+				if (!ReadCodeList(err)) return nullptr;
+				auto it = m_CodeByName.find(name);
+				if (it == m_CodeByName.end()) { err = "no code entry named " + name; return nullptr; }
+				uint8_t* cc = it->second;
+				const int32_t kind = *(const int32_t*)(cc + gmlo::kCCodeKind);
+				if (kind != 1 && kind != 2) { err = name + " has code kind " + std::to_string(kind) + " (not GML)"; return nullptr; }
+				auto [pit, added] = m_Patches.try_emplace(cc);
+				CodePatch& p = pit->second;
+				if (added || p.stack.empty())   // (re)capture the game's own fields
+				{
+					p.target = cc;
+					p.vmBuffer = *(void**)(cc + gmlo::kCCodeVmBuffer);
+					p.debugInfo = *(void**)(cc + gmlo::kCCodeDebugInfo);
+					p.compiledFn = *(void**)(cc + gmlo::kCCodeCompiledFn);
+					p.offset = *(int32_t*)(cc + gmlo::kCCodeOffset);
+					p.locals = *(int32_t*)(cc + gmlo::kCCodeLocals);
+					p.args = *(int32_t*)(cc + gmlo::kCCodeArgs);
+				}
+				return &p;
+			}
+
+			LiveEntry* NewEntry()
+			{
+				LiveEntry* e;
+				if (!m_FreeEntries.empty()) { e = m_FreeEntries.back(); m_FreeEntries.pop_back(); }
+				else { m_Entries.push_back(std::make_unique<LiveEntry>()); e = m_Entries.back().get(); }
+				*e = LiveEntry{};
+				e->runtime = this;
+				return e;
+			}
+
+			int ReplaceImpl(const std::string& target, gmlo::Linked* code, std::string& err)
+			{
+				if (target.empty()) { err = "no target"; return 0; }
+				if (!code || !code->ccode) { err = "no linked code"; return 0; }
+				if (!ReadyImpl(err)) return 0;
+				LiveEntry* e = NewEntry();
+				e->target = target;
+				e->code = code;
+				e->script = IsScriptTarget(target);
+				if (e->script)
+				{
+					Aurie::AurieStatus st = Aurie::AURIE_SUCCESS;
+					if (!ResolveExec(err)) { m_FreeEntries.push_back(e); return 0; }
+					if (!AurieSuccess(st = gm::Init(m_Module, m_Yytk)))
+						err = "script hooks (GmScriptHooks): " + StatusText(st);
+					else if (!AurieSuccess(st = gm::Replace(target, &Runtime::ScriptCall, e)))
+						err = st == Aurie::AURIE_OBJECT_NOT_FOUND ? "no script named " + target
+							: st == Aurie::AURIE_NOT_IMPLEMENTED ? "the GmScriptHooks owner (an older plugin) has no replacements (needs interface 1.2)"
+							: "gm::Replace(" + target + "): " + StatusText(st);
+					if (!AurieSuccess(st)) { m_FreeEntries.push_back(e); return 0; }
+				}
+				else
+				{
+					CodePatch* p = PatchFor(target, err);
+					if (!p) { m_FreeEntries.push_back(e); return 0; }
+					e->patch = p;
+					p->stack.push_back(e);
+					WritePatch(*p);
+				}
+				e->id = m_NextId++;
+				m_Live.emplace(e->id, e);
+				m_Applied++;
+				return e->id;
+			}
+
+			bool RevertImpl(int id, std::string& err)
+			{
+				auto it = m_Live.find(id);
+				if (it == m_Live.end()) { err = "no live replacement with id " + std::to_string(id); return false; }
+				LiveEntry* e = it->second;
+				if (e->script)
+				{
+					Aurie::AurieStatus st = gm::Unreplace(e->target, &Runtime::ScriptCall, e);
+					if (!AurieSuccess(st)) { err = "gm::Unreplace(" + e->target + "): " + StatusText(st); return false; }
+				}
+				else
+				{
+					auto& s = e->patch->stack;
+					s.erase(std::find(s.begin(), s.end(), e));
+					WritePatch(*e->patch);
+				}
+				m_Live.erase(it);
+				m_FreeEntries.push_back(e);
+				m_Reverted++;
+				return true;
+			}
 		};
 	}
 
@@ -271,7 +553,7 @@ namespace gmlrt
 	{
 		if (!yytk) return nullptr;
 		static Runtime* runtime = nullptr;   // one per process; never destroyed (linked code lives on)
-		if (!runtime) runtime = new Runtime(yytk, options);
+		if (!runtime) runtime = new Runtime(module, yytk, options);
 		if (!AurieSuccess(Aurie::ObCreateInterface(module, runtime, InterfaceName))) return nullptr;
 		return runtime;
 	}

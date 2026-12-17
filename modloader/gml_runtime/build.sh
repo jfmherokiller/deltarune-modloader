@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Builds build/GmlRuntimeProbe.dll (the shared-runtime test plugin, see README.md) and the
+# Builds build/GmlRuntimeProbe.dll (the shared-runtime test plugin), build/LiveReplaceProbe.dll
+# (live replacement, ROADMAP 42; see README.md) and the
 # clrhost-test host (Windows .exe via clang-cl, plus a native Linux build when g++ is present).
 # The runtime itself has no DLL of its own: plugins compile source/GmlRuntime.cpp and
 # source/ClrHost.cpp in (compiler/RunnerCompiler/build.sh does).
 set -euo pipefail
 cd "$(dirname "$0")"
 bash ../build_yytk_plugin.sh . GmlRuntimeProbe tests/GmlRuntimeProbe.cpp source/GmlRuntime.cpp source/ClrHost.cpp
+bash ../build_yytk_plugin.sh . LiveReplaceProbe tests/LiveReplaceProbe.cpp source/GmlRuntime.cpp source/ClrHost.cpp
 source ../../tools/clang-cl-env.sh
 clang-cl "${CLCOMMON[@]}" /std:c++latest /EHsc /O2 /MD /W3 /DNDEBUG /DNOMINMAX /Fobuild/ \
     source/ClrHost.cpp tests/clrhost-test.cpp /Fe:build/clrhost-test.exe /link "${LINKCOMMON[@]}"
 if command -v g++ >/dev/null; then g++ -std=c++20 -O1 -Wall source/ClrHost.cpp tests/clrhost-test.cpp -ldl -o build/clrhost-test; fi
-echo "Built modloader/gml_runtime/build/{GmlRuntimeProbe.dll,clrhost-test.exe} - NOT INSTALLED"
+echo "Built modloader/gml_runtime/build/{GmlRuntimeProbe.dll,LiveReplaceProbe.dll,clrhost-test.exe} - NOT INSTALLED"

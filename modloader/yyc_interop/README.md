@@ -63,6 +63,10 @@ one-instruction `ret.v` stub, and the `ret` detour pushes the C++ result. The ru
 the frame and frees the locals and arguments itself, so the VM stack stays balanced.
 Native entries go through a detour on `VM::Exec`. Details: the `vm_hooks.hpp` header comment.
 
+GML source compiled at run time can be a replacement too: `gmlrt::ApplyLive("scr_foo", source,
+err)` (`modloader/include/gml_runtime.hpp`, ROADMAP 42) registers a `gm::Replace` replacement
+that runs the linked code as the body, so the same rules apply to it.
+
 `example/ReplaceDemo.cpp` (`ReplaceDemo.dll`) with the `example/ReplaceProbe` loose mod
 (copy it to `mods/ReplaceProbe/`) tests all of this on the DELTARUNE launcher. It uses these
 `replace_demo.ini` settings: `version=get_version`, `chain=rp_double`, `add=rp_add`,

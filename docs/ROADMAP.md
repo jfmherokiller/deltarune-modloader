@@ -316,7 +316,8 @@ BepInEx sits on top of its runtime libraries.
 16. **[feature] L: live code.** Once task 4 works, "Run GML" and "replace script" behind their own
     capability, VM and YYC tested separately.
     This is the editor's **Apply live** button (disabled today). Cards, all parked: t_fbc59e3f
-    (Apply live for GML) after t_23fb48ec (task 46), t_f4284c4a (task 42), t_ef468a92 (task 43),
+    (Apply live for GML) after t_23fb48ec (task 46), t_f4284c4a (task 42, done: the backend is
+    `gmlrt::ApplyLive`/`RevertLive`), t_ef468a92 (task 43),
     t_122b9bb5 (task 44) and t_33d62c8a (Tier B writes); t_d740db12 for sprites/sounds (liveAssets).
 17. **[feature] M: arrays/structs, watches, freezes** (inspector tiers C/D).
 18. **[bug] S: unload safety.** The pipe workers are pinned until exit because YYToolkit's callback
@@ -484,8 +485,16 @@ locations and code-entry evidence for each one.
 
 ## Runtime GML follow-ups (from tasks 4 and 41)
 
-42. **[feature] M: script replacement with linked code.** Point an existing script's `CCode` (VM)
-    or its YYC function at a linked buffer. Prerequisite for task 2 (second route) and task 16.
+42. ~~**[feature] M: script replacement with linked code.**~~ Done (2026-12-17, t_f4284c4a):
+    `gmlrt::ApplyLive(target, source, err)` / `ReplaceLive` / `RevertLive(id, err)` (GmlRuntime
+    interface 1.1). Scripts are a `gm::Replace` replacement (task 2's layer, no second hook) that
+    runs the linked code as the body through the runner's `VM::Exec` with the call's arguments;
+    object events and other code entries get their `CCode` pointed at the linked buffer (the YYC
+    compiled function cleared) and restored on revert. Replacements stack; any one can be
+    reverted. Live, 100 apply/revert cycles of a script and an event: DELTARUNE launcher (VM)
+    1029 checks and Dwarf Eats Mountain (YYC) 1028 checks, 0 failures, no memory growth beyond
+    the game's own, before/after screenshots (`compiler/RUNTIME_COMPILER.md`, "Live
+    replacement"). Untested: GML exceptions thrown inside a replaced script's linked code.
 43. **[feature] M: function declarations in snippets.** `ObjectCompiler.Compile` rejects code that
     creates child entries (`function`, constructors, `static`). Needs child `CCode`s sharing the
     parent buffer, and `push.i` function-id relocations to them.

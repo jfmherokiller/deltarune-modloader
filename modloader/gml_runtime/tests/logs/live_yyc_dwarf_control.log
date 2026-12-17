@@ -1,0 +1,6 @@
+[04:07:05.052 pid 32] [LiveReplaceProbe] gmlrt::Init: AURIE_SUCCESS, created the runtime
+[04:07:07.140 pid 32] [LiveReplaceProbe] gm::Init: AURIE_SUCCESS (YYC); gmlrt created here; compiler: context YYC (2048 ms)
+[04:07:07.171 pid 32] [LiveReplaceProbe] post-hook loc: AURIE_SUCCESS
+[04:07:07.202 pid 32] [LiveReplaceProbe] own-call counter on gml_Object_oGUI_Step_0: AURIE_SUCCESS
+[04:07:07.250 pid 32] [LiveReplaceProbe] plan: 507 steps (100 cycles)
+[04:07:15.679 pid 32] [LiveReplaceProbe] control (no replacement), frames of cycles 10..100: private bytes +8748 KB; probe done

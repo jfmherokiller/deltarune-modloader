@@ -548,6 +548,16 @@ Static facts it relies on, all from the same `DELTARUNE.exe`:
   that references `"script = %s\n"` (debug trace). It has four callers and is the single
   native → VM entry, so one detour covers `script_execute` from built-ins, method calls made by
   built-ins, and `Code_Execute`.
+- **`VM::Exec`'s arguments** (disassembly; the copy and padding are the same in Dwarf Eats
+  Mountain's `0x140EF1C30`):
+  `Code_Execute` calls it as `(code, self, other, result, locals = 0, g_VMArgCount, g_VMArgs,
+  <Code_Execute's 5th argument>, 0)`, i.e. with whatever arguments the interpreter currently
+  has. `VM::Exec` memcpy's `argc` RValues from `args` onto its own VM stack, pads with `undefined`
+  up to `max(argc, CCode+0xA4)`, points `g_VMArgs`/`g_VMArgCount` there, creates a locals object
+  when `locals` is null, and after the loop memcpy's the arguments back into `args` (skipped while
+  an exception unwinds) and restores the globals. Calling it directly with an argument array is
+  therefore how to run code as a function body with arguments; `gmlrt` live replacement does
+  (ROADMAP 42, `compiler/RUNTIME_COMPILER.md` "Live replacement").
 - **YYToolkit's `CallGameScript` does not reach VM scripts.** It calls
   `CScript::m_Functions->m_ScriptFunction`, which only YYC fills in. Use the built-in
   `script_execute` through `CallBuiltin` instead.

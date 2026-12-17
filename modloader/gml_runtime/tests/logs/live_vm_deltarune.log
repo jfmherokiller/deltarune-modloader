@@ -1,0 +1,18 @@
+[04:00:44.251 pid 436] [LiveReplaceProbe] gmlrt::Init: AURIE_SUCCESS, created the runtime
+[04:00:44.630 pid 436] [LiveReplaceProbe] gm::Init: AURIE_SUCCESS (VM); gmlrt created here; compiler: context VM (237 ms)
+[04:00:44.636 pid 436] [LiveReplaceProbe] plan: 511 steps (100 cycles)
+[04:00:44.636 pid 436] [LiveReplaceProbe] lp_value(3) = 7 before any replacement; game saw 7
+[04:00:44.841 pid 436] [LiveReplaceProbe] script stacking checked
+[04:00:45.091 pid 436] [LiveReplaceProbe] event stacking checked
+[04:00:45.257 pid 436] [LiveReplaceProbe] cycle 1: 35 checks, 0 failures; private 132688 KB, 4 linked objects, 4 cached sources, 9 applied, 6 script runs
+[04:00:49.331 pid 436] [LiveReplaceProbe] cycle 25: 275 checks, 0 failures; private 133064 KB, 4 linked objects, 4 cached sources, 57 applied, 54 script runs
+[04:00:53.534 pid 436] [LiveReplaceProbe] cycle 50: 525 checks, 0 failures; private 133152 KB, 4 linked objects, 4 cached sources, 107 applied, 104 script runs
+[04:00:57.701 pid 436] [LiveReplaceProbe] cycle 75: 775 checks, 0 failures; private 133152 KB, 4 linked objects, 4 cached sources, 157 applied, 154 script runs
+[04:01:01.868 pid 436] [LiveReplaceProbe] cycle 100: 1025 checks, 0 failures; private 133152 KB, 4 linked objects, 4 cached sources, 207 applied, 204 script runs
+[04:01:01.901 pid 436] [LiveReplaceProbe] cycles 10..100: private bytes +264 KB, linked objects 4 -> 4, cached sources 4 -> 4, live entries now 0
+[04:01:01.901 pid 436] [LiveReplaceProbe] live stats: 207 applied, 207 reverted, 204 script runs, 0 patched code entries, CCode list 285 entries
+[04:01:01.901 pid 436] [LiveReplaceProbe] GmScriptHooks: 100 bytecode + 104 native replaced calls, 0 declined, 0 orphan stubs; 0 pending, 0 stale
+[04:01:01.901 pid 436] [LiveReplaceProbe] probe done: 1029 checks, 0 failure(s)
+[04:01:02.001 pid 436] [LiveReplaceProbe] final: lp_value(3) = 7
+[04:01:02.002 pid 436] [LiveReplaceProbe] screen_save(live_probe.png); the game may end here
+[04:01:02.056 pid 436] [LiveReplaceProbe] final state reverted

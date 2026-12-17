@@ -30,9 +30,29 @@
 // raise InterfaceMinor. gmlo::Linked (gmlo_link.hpp) is part of the interface: read its fields,
 // never free it.
 //
-// Threads: Compile/Load/Run/CompileAndRun/Ready on the game thread only (a YYTK callback; they
-// touch the runner). Init, StartCompiler, CompilerState, CompileObject and ManagedFunction on any.
-// Design and limits: compiler/RUNTIME_COMPILER.md, "Runtime GML API".
+// Live replacement (interface 1.1, ROADMAP 42): an existing script or code entry runs linked code
+// instead of its own, and can be reverted.
+//   int id = gmlrt::ApplyLive("scr_foo", "return argument0 * 10;", err);          // a script
+//   int ev = gmlrt::ApplyLive("gml_Object_obj_foo_Step_0", "x += 1;", err);         // an event
+//   gmlrt::RevertLive(id, err);                                                    // undo
+//   - Scripts ("scr_foo", "gml_Script_scr_foo") go through GmScriptHooks (script_hooks.hpp,
+//     gm::Replace): the linked code is a replacement there, so the chain/decline rules,
+//     observers and post-hooks apply as for a C++ replacement. It runs as the function's body
+//     through the runner's VM::Exec with the call's self/other and arguments (argument0..,
+//     argument[i], argument_count); its `return` is the call's result. Calls from bytecode,
+//     from native code and (YYC) from compiled code are all covered.
+//   - Every other gml_* name (object events, gml_GlobalScript_*) is a code entry: its CCode is
+//     pointed at the linked buffer (VMBuffer, locals, arguments; the YYC compiled function is
+//     cleared, so Code_Execute takes the VM path) and restored on revert. Found by name in the
+//     runner's CCode list.
+//   - Several live replacements of one target stack: the newest runs; reverting any of them
+//     leaves the newest remaining one (or the original) in place.
+//   - The source is a function/event body: function declarations need ROADMAP 43, names known
+//     only to the live game need ROADMAP 44.
+//
+// Threads: Compile/Load/Run/CompileAndRun/Ready and the live calls on the game thread only (a
+// YYTK callback; they touch the runner). Init, StartCompiler, CompilerState, CompileObject and
+// ManagedFunction on any. Design and limits: compiler/RUNTIME_COMPILER.md, "Runtime GML API".
 #pragma once
 #include <gmlo_link.hpp>
 #include <string>
@@ -42,7 +62,7 @@ namespace gmlrt
 	using namespace YYTK;
 
 	constexpr const char* InterfaceName = "GmlRuntime";
-	constexpr short InterfaceMajor = 1, InterfaceMinor = 0;
+	constexpr short InterfaceMajor = 1, InterfaceMinor = 1;
 
 	// LooseModCompiler.RuntimeExports.CompileObject: (data.win path, code name, gml, out, capacity) ->
 	// .gmlo text length in bytes, or -(error length) - 1 with the error text in `out`. Thread-safe.
@@ -72,6 +92,17 @@ namespace gmlrt
 		void* ownerModule = nullptr;     // HMODULE of the plugin that created the runtime
 	};
 
+	// Live replacement counters (interface 1.1).
+	struct LiveStats
+	{
+		size_t activeScripts = 0;        // live script replacements (gm::Replace registrations)
+		size_t activeCode = 0;           // live code-entry replacements (events, ...)
+		size_t patchedCode = 0;          // code entries that currently run linked code
+		size_t codeEntries = 0;          // entries in the runner's CCode list (0 = not read yet)
+		uint64_t applied = 0, reverted = 0;
+		uint64_t scriptRuns = 0;         // calls of replaced scripts that ran linked code
+	};
+
 	// The shared runtime. Plugins call it through the wrappers below.
 	struct GmlRuntimeInterface : Aurie::AurieInterfaceBase
 	{
@@ -98,6 +129,15 @@ namespace gmlrt
 		virtual bool Run(gmlo::Linked* code, CInstance* self, CInstance* other, RValue* result, TextFn err, void* user) = 0;
 		virtual bool CompileAndRun(const char* source, CInstance* self, CInstance* other, RValue* result, TextFn err, void* user) = 0;
 		virtual void GetStats(Stats& out) = 0;
+		// 1.1
+		// Runs linked code as a function body: argc/args are its arguments (the array stays the
+		// caller's; argument writes are copied back into it). `result` gets what it returns.
+		virtual bool RunScript(gmlo::Linked* code, CInstance* self, CInstance* other, int argc, RValue* args,
+			RValue* result, TextFn err, void* user) = 0;
+		// Live replacement of a script or code entry (see the top of this file); > 0 = its id.
+		virtual int Replace(const char* target, gmlo::Linked* code, TextFn err, void* user) = 0;
+		virtual bool Revert(int id, TextFn err, void* user) = 0;
+		virtual void GetLiveStats(LiveStats& out) = 0;
 	};
 
 	// Used only by the plugin that creates the runtime.
@@ -113,6 +153,7 @@ namespace gmlrt
 		struct ClientState
 		{
 			GmlRuntimeInterface* shared = nullptr;
+			short minor = 0;   // the shared runtime's InterfaceMinor
 			bool owner = false;
 		};
 		inline ClientState& C() { static ClientState s; return s; }
@@ -123,6 +164,17 @@ namespace gmlrt
 		{
 			if (!C().shared) err = "gmlrt::Init was not called";
 			return C().shared;
+		}
+		// The shared runtime if it has the 1.1 calls (live replacement), else nullptr with `err`.
+		inline GmlRuntimeInterface* NeedLive(std::string& err)
+		{
+			GmlRuntimeInterface* r = Need(err);
+			if (r && C().minor < 1)
+			{
+				err = "the GmlRuntime owner (an older plugin loaded first) has no live replacement (interface 1.0)";
+				return nullptr;
+			}
+			return r;
 		}
 	}
 
@@ -139,9 +191,13 @@ namespace gmlrt
 				existing->QueryVersion(major, minor, patch);
 				if (major != InterfaceMajor) return Aurie::AURIE_INVALID_PARAMETER;
 				c.shared = static_cast<GmlRuntimeInterface*>(existing);
+				c.minor = minor;
 			}
 			else if ((c.shared = detail::CreateOwner(module, yytk, options)))
+			{
 				c.owner = true;
+				c.minor = InterfaceMinor;
+			}
 			else
 				return Aurie::AURIE_EXTERNAL_ERROR;
 		}
@@ -214,5 +270,48 @@ namespace gmlrt
 	{
 		auto* r = detail::Need(err);
 		return r && r->CompileAndRun(source.c_str(), self, other, &result, detail::ToString, &err);
+	}
+
+	// ---- 1.1: script bodies and live replacement (game thread) ------------------------------
+
+	// Runs linked code as a function body with arguments (argument0.., argument_count). The
+	// args array stays the caller's. `result` is freed first and gets the return value.
+	inline bool RunScript(gmlo::Linked* code, CInstance* self, CInstance* other, int argc, RValue* args,
+		RValue& result, std::string& err)
+	{
+		auto* r = detail::NeedLive(err);
+		return r && r->RunScript(code, self, other, argc, args, &result, detail::ToString, &err);
+	}
+
+	// Makes `target` (a script, or a gml_* code entry such as an object event) run `code`
+	// instead of its own code until RevertLive. Returns the replacement's id (> 0), or 0 with `err`.
+	inline int ReplaceLive(const std::string& target, gmlo::Linked* code, std::string& err)
+	{
+		auto* r = detail::NeedLive(err);
+		return r ? r->Replace(target.c_str(), code, detail::ToString, &err) : 0;
+	}
+
+	// Compile (cached) + ReplaceLive. Compile errors come back in `err`.
+	inline int ApplyLive(const std::string& target, const std::string& source, std::string& err)
+	{
+		if (!detail::NeedLive(err)) return 0;
+		gmlo::Linked* code = Compile(source, err);
+		return code ? ReplaceLive(target, code, err) : 0;
+	}
+
+	// Undoes one ReplaceLive/ApplyLive: the target runs the next newer remaining replacement, or
+	// its own code again, from its next call.
+	inline bool RevertLive(int id, std::string& err)
+	{
+		auto* r = detail::NeedLive(err);
+		return r && r->Revert(id, detail::ToString, &err);
+	}
+
+	inline LiveStats GetLiveStats()
+	{
+		LiveStats s;
+		std::string err;
+		if (auto* r = detail::NeedLive(err)) r->GetLiveStats(s);
+		return s;
 	}
 }

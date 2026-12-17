@@ -44,14 +44,56 @@ ExecuteCodeObject".
 | Path | What |
 |---|---|
 | `../include/gml_runtime.hpp` | the client: `GmlRuntimeInterface` and the `gmlrt::` functions |
-| `source/GmlRuntime.cpp` | the runtime (CLR start, compile cache, linker), created by the first `gmlrt::Init` |
+| `source/GmlRuntime.cpp` | the runtime (CLR start, compile cache, linker, live replacements), created by the first `gmlrt::Init` |
 | `source/ClrHost.{hpp,cpp}` | in-process hostfxr host for the self-contained compiler (Windows and Linux) |
 | `tests/GmlRuntimeProbe.cpp` | test plugin: a second user next to RunnerCompiler (below) |
+| `tests/LiveReplaceProbe.cpp`, `tests/LiveProbe/` | test plugin and VM fixture loose mod for live replacement (below) |
+| `tests/logs/` | logs of the live-replacement runs |
 | `tests/clrhost-test.cpp` | host test: start the compiler runtime outside the game and call its exports |
-| `build.sh`, `build.bat` | build `build/GmlRuntimeProbe.dll` (and `clrhost-test`) |
+| `build.sh`, `build.bat` | build `build/GmlRuntimeProbe.dll`, `build/LiveReplaceProbe.dll` (and `clrhost-test`) |
+
+`GmlRuntime.cpp` includes `script_hooks.hpp`, so a user's include path needs
+`modloader/yyc_interop/include` as well (`build_yytk_plugin.sh` has it).
 
 Users: `compiler/RunnerCompiler` (link mode and its in-process compiler experiment),
-`GmlRuntimeProbe`; the editor's RuntimeBridge attaches with "Apply live" (ROADMAP 16).
+`GmlRuntimeProbe`, `LiveReplaceProbe`; the editor's RuntimeBridge attaches with "Apply live"
+(ROADMAP 16).
+
+## Live replacement (interface 1.1, ROADMAP 42)
+
+```cpp
+std::string err;
+int id = gmlrt::ApplyLive("scr_foo", "return argument0 * 10;", err);   // game thread
+// ... scr_foo now runs the linked code, from bytecode, native code and compiled code
+gmlrt::RevertLive(id, err);                                            // its own body again
+```
+
+Scripts go through `gm::Replace` (GmScriptHooks); object events and other `gml_*` code entries
+are patched in their `CCode`. Design and results: `compiler/RUNTIME_COMPILER.md`, "Live
+replacement".
+
+## Live replacement test
+
+`LiveReplaceProbe.dll` (one DLL for VM and YYC) runs a fixed plan after 300 object events:
+stacking checks, then 100 apply/revert cycles of a script and an event, then a memory and state
+report (`probe done: N checks, 0 failure(s)`) in `<game>/live_probe.log`. Options are in
+`<game>/live_probe.ini`, `[demo]` (list at the top of the source); `screenshot=1` saves
+`live_probe.png` in the game's save folder with the replacements applied (`final=none`: reverted);
+`control=1` runs the same frames with no replacement, for the game's own memory growth.
+
+Install, after backing up the install (md5 manifest), `mods/` and the save folder: the fork
+YYToolkit (`tools/build_yytoolkit.sh`) and `LiveReplaceProbe.dll` in `mods/aurie`, the current
+compiler (`compiler/build/win-x64`) in `mods/tools/compiler`, and the probe as the only
+GmlRuntime user (the installed `RunnerCompiler.dll` predated ROADMAP 46 and was moved out for the
+2026-12-17 runs).
+- **VM (DELTARUNE launcher):** also copy `tests/LiveProbe` to `mods/LiveProbe` (defines
+  `lp_value` and appends to `obj_ui_version`'s Draw event). Run the launcher under Proton (no
+  `-game`).
+- **YYC (Dwarf Eats Mountain):** no fixture; the defaults target `loc` and
+  `gml_Object_oGUI_Step_0`. Run under Wine with a private prefix.
+
+Restore everything afterwards and diff against the manifest; the stacking check writes a warning
+to `mods/data/GmScriptHooks/logs/`.
 
 ## Shared-runtime test
 

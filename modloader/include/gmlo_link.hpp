@@ -314,8 +314,9 @@ namespace gmlo
 
 	// CCode / VMBuffer fields Code_Execute and VM::Exec read (same offsets on the 2024 VM and
 	// YYC runners; see RUNTIME_COMPILER.md "YYC: running linked bytecode").
-	constexpr size_t kCCodeSize = 0xB8, kCCodeKind = 0x10, kCCodeVmBuffer = 0x68, kCCodeName = 0x80,
-		kCCodeIndex = 0x88, kCCodeCompiledFn = 0x90, kCCodeLocals = 0xA0, kCCodeArgs = 0xA4;
+	constexpr size_t kCCodeSize = 0xB8, kCCodeKind = 0x10, kCCodeVmBuffer = 0x68, kCCodeDebugInfo = 0x70,
+		kCCodeName = 0x80, kCCodeIndex = 0x88, kCCodeCompiledFn = 0x90, kCCodeOffset = 0x9C,
+		kCCodeLocals = 0xA0, kCCodeArgs = 0xA4;
 	constexpr size_t kVmBufferSize = 0x30, kVmBufferLength = 0x08, kVmBufferCode = 0x18, kVmBufferPrepared = 0x20;
 
 	struct Linked

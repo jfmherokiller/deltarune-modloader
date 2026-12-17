@@ -1,0 +1,19 @@
+[04:04:48.577 pid 32] [LiveReplaceProbe] gmlrt::Init: AURIE_SUCCESS, created the runtime
+[04:04:49.340 pid 32] [LiveReplaceProbe] gm::Init: AURIE_SUCCESS (YYC); gmlrt created here; compiler: context YYC (711 ms)
+[04:04:49.479 pid 32] [LiveReplaceProbe] post-hook loc: AURIE_SUCCESS
+[04:04:49.485 pid 32] [LiveReplaceProbe] own-call counter on gml_Object_oGUI_Step_0: AURIE_SUCCESS
+[04:04:49.485 pid 32] [LiveReplaceProbe] plan: 511 steps (100 cycles)
+[04:04:49.488 pid 32] [LiveReplaceProbe] loc(probe) = probe before any replacement; game saw (post-hook check)
+[04:04:49.576 pid 32] [LiveReplaceProbe] script stacking checked
+[04:04:49.708 pid 32] [LiveReplaceProbe] event stacking checked
+[04:04:49.791 pid 32] [LiveReplaceProbe] cycle 1: 35 checks, 0 failures; private 372132 KB, 4 linked objects, 4 cached sources, 9 applied, 12 script runs
+[04:04:51.799 pid 32] [LiveReplaceProbe] cycle 25: 275 checks, 0 failures; private 375100 KB, 4 linked objects, 4 cached sources, 57 applied, 204 script runs
+[04:04:53.882 pid 32] [LiveReplaceProbe] cycle 50: 525 checks, 0 failures; private 377064 KB, 4 linked objects, 4 cached sources, 107 applied, 404 script runs
+[04:04:55.965 pid 32] [LiveReplaceProbe] cycle 75: 775 checks, 0 failures; private 381084 KB, 4 linked objects, 4 cached sources, 157 applied, 604 script runs
+[04:04:58.049 pid 32] [LiveReplaceProbe] cycle 100: 1025 checks, 0 failures; private 383132 KB, 4 linked objects, 4 cached sources, 207 applied, 804 script runs
+[04:04:58.065 pid 32] [LiveReplaceProbe] cycles 10..100: private bytes +8032 KB, linked objects 4 -> 4, cached sources 4 -> 4, live entries now 0
+[04:04:58.065 pid 32] [LiveReplaceProbe] live stats: 207 applied, 207 reverted, 804 script runs, 0 patched code entries, CCode list 418 entries
+[04:04:58.065 pid 32] [LiveReplaceProbe] probe done: 1028 checks, 0 failure(s)
+[04:04:58.116 pid 32] [LiveReplaceProbe] final: loc(probe) = LIVE probe
+[04:04:58.116 pid 32] [LiveReplaceProbe] screen_save(live_probe.png); the game may end here
+[04:04:58.176 pid 32] [LiveReplaceProbe] final state reverted

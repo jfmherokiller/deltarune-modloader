@@ -94,6 +94,61 @@ one `coreclr.dll`/`hostfxr.dll`, all checks passed (RunnerCompiler 6/6, probe 0 
 `return 6 * 7;` compiled by one plugin was a compile-cache hit for the other. Logs:
 `compiler/fixtures/runtime_gml/logs/shared_*`, checked by `test_gml_runtime.py`.
 
+### Live replacement (ROADMAP 42, interface 1.1)
+
+```cpp
+int id = gmlrt::ApplyLive("scr_foo", "return argument0 * 10;", err);    // compile + replace
+int ev = gmlrt::ApplyLive("gml_Object_obj_foo_Step_0", "x += 1;", err);
+gmlrt::RevertLive(id, err);                                             // undo, any order
+// also: ReplaceLive(target, linked, err), RunScript(linked, self, other, argc, args, result, err),
+// GetLiveStats()
+```
+
+An existing script or code entry runs linked code instead of its own until it is reverted (the
+editor's Apply live, ROADMAP 16). One mechanism per kind of target, no second hook layer:
+
+- **Scripts** (`scr_foo`, `gml_Script_scr_foo`) are a `gm::Replace` replacement
+  (`script_hooks.hpp`, ROADMAP 2) whose callback runs the linked code. Calls from bytecode
+  (the stub frame), from native code (`VM::Exec` detour) and, on YYC, from compiled code (entry
+  detour) are covered by that layer, and its rules apply: chain newest-first, observers before,
+  post-hooks after, a warning in `GmScriptHooks.log` for a second replacement of one script.
+- The callback runs the code as the function's body with **`VM::Exec(code, self, other, result,
+  locals = null, argc, args, 0, 0)`**, the runner's own native → VM entry (what `script_execute`
+  uses), on both runner kinds. `VM::Exec` copies the arguments onto its own VM stack, pads them
+  with `undefined` up to the code's argument count (`CCode+0xA4`), creates a locals object, and
+  copies the arguments back when the code returns. `Code_Execute` (`ExecuteCodeObject`) would
+  instead pass the interpreter's current `g_VMArgs`/`g_VMArgCount`. On YYC the callee receives
+  `RValue**`; the callback moves the values into a row and back bit for bit, so ownership stays
+  with the caller. `argument0` (tested), `argument[i]` and `argument_count` read that array;
+  `return` gives the call's result; without one the result stays `undefined`.
+- **Code entries** (any other `gml_*` name: object events, `gml_GlobalScript_*`) are patched in
+  place. The entry's `CCode` is found by name in the runner's CCode list (`runner_file_io.hpp`,
+  `ResolveCodeListHead`; 285 entries on the DELTARUNE launcher, 418 in Dwarf Eats Mountain), and
+  `+0x68` VMBuffer, `+0x70` debug info (null), `+0x90` compiled function (null, so YYC's
+  `Code_Execute` takes the VM path), `+0x9C` entry offset (0), `+0xA0` locals and `+0xA4`
+  arguments are pointed at the linked object. Revert writes back the saved values. A running
+  `VMExec` holds its own copies of these fields and frame records keep the caller's VMBuffer, so
+  patching while the entry is on the stack is safe.
+- **Stacking.** Several live replacements of one target stack; the newest runs, reverting any
+  one leaves the newest remaining one (or the original). Script stacks are the `gm::Replace`
+  chain; code entries keep their own stack in the runtime. The runtime owns all of it, so any
+  plugin can revert in any order.
+- Linked code is never freed; applying the same source again is a compile-cache hit and links
+  nothing. Reverted entries are reused.
+
+Test (2026-12-17): `modloader/gml_runtime/tests/LiveReplaceProbe.cpp`, one DLL for both runners.
+It stacks two replacements of a script and of an event (reverted newest-first and oldest-first),
+then runs 100 cycles of apply script → check → revert → check → apply event → check → revert →
+check, one step per frame:
+
+| Runner | Game, target | Result |
+|---|---|---|
+| VM | DELTARUNE launcher (Proton CachyOS 11) with the `tests/LiveProbe` loose mod: `lp_value(n)` = `n*2+1` and `obj_ui_version` Draw | 1029 checks, 0 failures. `lp_value(3)` = 30 while applied, 7 after each revert, both from C++ (`script_execute`, native path) and from the game's own bytecode call; 100 bytecode + 104 native replaced calls, 0 orphan stubs, 0 stale records. The event ran the linked code (it called the replaced script through `global.lp_value`) and none of the game's code while applied, and only the game's after revert. Private bytes +264 KB over cycles 10–100, 0 KB over cycles 50–100; linked objects and cached sources stayed at 4. Screenshots: applied shows `LIVE event: lp_value(3) = 30` in place of the version label, reverted shows the label and `live probe: lp_value(3) = 7` |
+| YYC | Dwarf Eats Mountain 1.1.0 (Wine 11.23): `loc` and `gml_Object_oGUI_Step_0` | 1028 checks, 0 failures. `loc("probe")` = `LIVE probe` while applied and `probe` after revert; every value the game's compiled callers got while applied started with `LIVE ` (post-hook), none after the revert; 804 replaced calls. The event's compiled function (counted by a detour) did not run while patched; the linked event ran instead and called `getPriestCount()` (lowered to `script_execute`). Private bytes +8.0 MB over cycles 10–100 and +8.7 MB for the same frames with no replacement (`control=1`): the game's own growth. Screenshots: applied shows the HUD and tutorial texts as `LIVE ui.…` keys, reverted the real text |
+
+Logs: `modloader/gml_runtime/tests/logs/`. Reproduce: `modloader/gml_runtime/README.md`, "Live
+replacement test".
+
 Smoke test (2026-11-14): `compiler/fixtures/runtime_gml/gmlrt_smoke.gml`, one source with no
 game-specific names, through RunnerCompiler link mode (a `.gml` entry in `link.txt` runs
 `gmlrt::CompileAndRun` on every run):
@@ -118,7 +173,11 @@ YYC section; read `runnercompiler/link.log`. On a YYC game also install the curr
 (`modloader/build.sh`) and disable other plugins.
 
 Known limitations (all runners):
-- Snippets only. Replacing an existing script's code with linked code is not done (ROADMAP 42).
+- Live replacement (above) takes a function or event body: function declarations need
+  ROADMAP 43, and names only a loose mod adds are unknown to the compiler (ROADMAP 44; reach them
+  through `global.<name>` or `script_execute(asset_get_index(...))` meanwhile). A GML exception
+  thrown inside a replaced script's linked code unwinds through the replacement callback; that
+  path is untested. A hardware fault there is not caught.
 - No function declarations, constructors or `static` in snippets: they create child entries,
   which `ObjectCompiler.Compile` rejects (ROADMAP 43).
 - The compile context is the data.win on disk. With loose mods active the game runs a patched
