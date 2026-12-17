@@ -58,8 +58,11 @@
 #include <yyc_interop.hpp>
 #include <vm_hooks.hpp>
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <utility>
+#include <unordered_map>
+#include <string>
 
 namespace gm
 {
@@ -74,7 +77,12 @@ namespace gm
 
 	constexpr size_t MaxYycObserved = 64;
 	constexpr const char* InterfaceName = "GmScriptHooks";
-	constexpr short InterfaceMajor = 1, InterfaceMinor = 2;
+	constexpr short InterfaceMajor = 1, InterfaceMinor = 3;
+
+	// Counting is opt-in because a full VM observer has a cost on every script call. The
+	// snapshot callback is invoked on the game thread and its name is valid only for that call.
+	struct CallCount { const char* name; uint64_t calls; uintptr_t address; };
+	using CallCountVisitor = void (*)(const CallCount&, void*);
 
 	// The shared hook set (see above). Strings are NUL-terminated; empty name = every script.
 	// New methods go at the end only: plugins built against an older version call through
@@ -90,6 +98,10 @@ namespace gm
 		// 1.2
 		virtual Aurie::AurieStatus Replace(const char* name, Replacement fn, void* user) = 0;
 		virtual Aurie::AurieStatus Unreplace(const char* name, Replacement fn, void* user) = 0;
+		// 1.3: shared, opt-in call counters. No backend-specific consumer paths.
+		virtual Aurie::AurieStatus EnableCallCounting() = 0;
+		virtual Aurie::AurieStatus ResetCallCounts() = 0;
+		virtual Aurie::AurieStatus VisitCallCounts(CallCountVisitor fn, void* user) = 0;
 	};
 
 	namespace detail
@@ -111,6 +123,8 @@ namespace gm
 			Aurie::AurieModule* module = nullptr;
 			std::array<Slot, MaxYycObserved> slots;
 			size_t used = 0;
+			bool counting = false;
+			std::unordered_map<std::string, uint64_t> callCounts;
 		};
 		inline State& S() { static State s; return s; }
 
@@ -326,6 +340,39 @@ namespace gm
 			return Aurie::AURIE_OBJECT_NOT_FOUND;
 		}
 
+		inline Aurie::AurieStatus LocalEnableCallCounting()
+		{
+			State& s = S();
+			if (s.counting) return Aurie::AURIE_SUCCESS;
+			auto count = [](const CallInfo& call, void*) { if (call.name) ++S().callCounts[call.name]; };
+			if (s.runner == Runner::VM) {
+				const auto st = yyc::vm::Observe("", count, nullptr);
+				if (AurieSuccess(st)) s.counting = true;
+				return st;
+			}
+			if (s.runner != Runner::YYC) return Aurie::AURIE_MODULE_INITIALIZATION_FAILED;
+			// YYC has no observe-all detour. The shared layer installs its bounded pool over
+			// named script entries; the panel sees the same counter API on both runners.
+			Aurie::AurieStatus result = Aurie::AURIE_SUCCESS;
+			yyc::Functions().ForEach([&](const yyc::Function& f) {
+				if (!strncmp(f.name, "gml_Script_", 11) && s.used < MaxYycObserved && AurieSuccess(result)) result = LocalObserve(f.name, count, nullptr);
+			});
+			if (AurieSuccess(result)) s.counting = true;
+			return result;
+		}
+		inline Aurie::AurieStatus LocalResetCallCounts() { S().callCounts.clear(); return Aurie::AURIE_SUCCESS; }
+		inline Aurie::AurieStatus LocalVisitCallCounts(CallCountVisitor fn, void* user)
+		{
+			if (!fn) return Aurie::AURIE_INVALID_PARAMETER;
+			State& s = S();
+			for (const auto& [name, calls] : s.callCounts) {
+				uintptr_t address = 0;
+				if (s.runner == Runner::YYC) { if (const auto* f = yyc::Functions().Find(name)) address = reinterpret_cast<uintptr_t>(f->code); }
+				fn({name.c_str(), calls, address}, user);
+			}
+			return Aurie::AURIE_SUCCESS;
+		}
+
 		struct LocalHooks final : ScriptHooksInterface
 		{
 			Aurie::AurieStatus Create() override { return Aurie::AURIE_SUCCESS; }
@@ -359,6 +406,9 @@ namespace gm
 			{
 				return LocalUnreplace(name ? name : "", fn, user);
 			}
+			Aurie::AurieStatus EnableCallCounting() override { return LocalEnableCallCounting(); }
+			Aurie::AurieStatus ResetCallCounts() override { return LocalResetCallCounts(); }
+			Aurie::AurieStatus VisitCallCounts(CallCountVisitor fn, void* user) override { return LocalVisitCallCounts(fn, user); }
 		};
 		inline LocalHooks& Local() { static LocalHooks h; return h; }
 
@@ -374,6 +424,12 @@ namespace gm
 		{
 			State& s = S();
 			return s.shared && s.sharedMinor >= 2 ? s.shared : nullptr;
+		}
+		// The shared interface if it has call counting (1.3+), else nullptr.
+		inline ScriptHooksInterface* SharedWithCallCounts()
+		{
+			State& s = S();
+			return s.shared && s.sharedMinor >= 3 ? s.shared : nullptr;
 		}
 	}
 
@@ -419,6 +475,24 @@ namespace gm
 		s.sharedMinor = InterfaceMinor;
 		Aurie::ObCreateInterface(module, s.shared, InterfaceName);
 		return Aurie::AURIE_SUCCESS;
+	}
+
+	// Enables the one shared counter and snapshots it through the common interface. On YYC,
+	// the fixed detour pool bounds how many named script counters can be active.
+	inline Aurie::AurieStatus EnableCallCounting()
+	{
+		auto* h = detail::SharedWithCallCounts();
+		return h ? h->EnableCallCounting() : Aurie::AURIE_NOT_IMPLEMENTED;
+	}
+	inline Aurie::AurieStatus ResetCallCounts()
+	{
+		auto* h = detail::SharedWithCallCounts();
+		return h ? h->ResetCallCounts() : Aurie::AURIE_NOT_IMPLEMENTED;
+	}
+	inline Aurie::AurieStatus VisitCallCounts(CallCountVisitor fn, void* user = nullptr)
+	{
+		auto* h = detail::SharedWithCallCounts();
+		return h ? h->VisitCallCounts(fn, user) : Aurie::AURIE_NOT_IMPLEMENTED;
 	}
 
 	// Calls `fn` before every call of `name`, or of every script when `name` is empty (VM only).

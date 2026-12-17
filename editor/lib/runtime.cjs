@@ -14,6 +14,9 @@ function validate(value, pid) {
   }
   for (const flag of ['inspectVariables', 'writeScalars', 'writeBuiltins'])
     if (value.capabilities[flag] !== undefined && typeof value.capabilities[flag] !== 'boolean') throw new Error('Invalid runtime snapshot capabilities');
+  if (value.scripts !== undefined && (!Array.isArray(value.scripts) || value.scripts.length > 48 || value.scripts.some(script => !script || typeof script !== 'object' || Array.isArray(script) ||
+    typeof script.name !== 'string' || Buffer.byteLength(script.name) > 128 || !Number.isSafeInteger(script.calls) || script.calls < 0 ||
+    !Number.isSafeInteger(script.address) || script.address < 0))) throw new Error('Invalid runtime script counts');
   if (value.runnerType !== undefined && !['vm', 'yyc', 'unknown'].includes(value.runnerType)) {
     throw new Error('Invalid runtime snapshot runnerType');
   }

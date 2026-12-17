@@ -10,6 +10,7 @@
 #include "InspectorBridge.hpp"
 #include "InspectorSampler.hpp"
 #include "ScalarWriter.hpp"
+#include "../../../modloader/yyc_interop/include/script_hooks.hpp"
 #include <bcrypt.h>
 #include <atomic>
 #include <cstring>
@@ -42,6 +43,17 @@ static uint64_t g_LastSample = 0; // accessed only by the established game callb
 static RunnerType g_RunnerType = RunnerType::Unknown;
 static bool g_RunnerTypeQueried = false;
 
+// The script panel reads only this process-wide GmScriptHooks snapshot; it has no VM/YYC path.
+static void CopyScriptCount(const gm::CallCount& count, void* user) {
+    auto& sample = *static_cast<Snapshot*>(user);
+    if (sample.scriptCount == MaxScriptCounts || !count.name) return;
+    auto& out = sample.scripts[sample.scriptCount++];
+    size_t length = 0;
+    while (length < sizeof(out.name) - 1 && count.name[length]) ++length;
+    memcpy(out.name, count.name, length); out.name[length] = '\0';
+    out.calls = count.calls; out.address = count.address;
+}
+
 static void Sample() {
     Snapshot sample{};
     sample.inspectVariables = g_InspectorStarted;
@@ -68,6 +80,7 @@ static void Sample() {
     }
     sample.sampledAt = EpochMilliseconds();
     sample.sampledTick = GetTickCount64();
+    gm::VisitCallCounts(&CopyScriptCount, &sample);
     g_Bridge->Publish(sample); // POD only: no engine pointers cross into the worker.
 }
 // Like the existing generic YYTK probe, keep SEH in a frame without C++ destructors.
@@ -154,6 +167,11 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
     short major = 0, minor = 0, patch = 0;
     g_Yytk->QueryVersion(major, minor, patch);
     if (major != 5) return AURIE_MODULE_DEPENDENCY_NOT_RESOLVED;
+    // Runner Studio only attaches to the process-wide hook owner. Counts stay entirely
+    // behind GmScriptHooks, including its VM/YYC differences and opt-in cost. An older
+    // owner still permits the read-only bridge, but cannot advertise any script counts.
+    if (!AurieSuccess(gm::Init(Module, g_Yytk))) return AURIE_MODULE_DEPENDENCY_NOT_RESOLVED;
+    gm::EnableCallCounting();
     // Framework interface lookup/registration occur in Aurie's init context. All
     // runner data reads, RValue construction/destruction and conversions are callback-only.
     HMODULE self = nullptr;

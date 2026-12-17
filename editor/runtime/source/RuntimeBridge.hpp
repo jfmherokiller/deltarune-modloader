@@ -7,6 +7,11 @@
 #include <string>
 namespace RunnerEditor {
 constexpr size_t MaxMessageBytes = 4096;
+constexpr size_t MaxScriptCounts = 48;
+struct ScriptCountSnapshot {
+    char name[129]{};
+    uint64_t calls = 0, address = 0;
+};
 // From the GML built-in code_is_compiled(): YYC runners run native code, VM runners bytecode.
 enum class RunnerType : uint8_t { Unknown, VM, YYC };
 struct Snapshot {
@@ -14,6 +19,8 @@ struct Snapshot {
     bool hasRoom = false;
     bool inspectVariables = false; // Advertise only after independent inspector starts.
     bool writeScalars = false;     // Tier B write pipe started and this runner type has a backend.
+    uint8_t scriptCount = 0;
+    ScriptCountSnapshot scripts[MaxScriptCounts]{};
     RunnerType runnerType = RunnerType::Unknown;
     uint64_t events = 0, sampledAt = 0, sampledTick = 0;
 };

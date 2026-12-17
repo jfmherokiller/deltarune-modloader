@@ -42,7 +42,7 @@ cp "$YY"/source/YYTK/Shared/YYTK_Shared* build/include/YYToolkit/
 cp "$YY/include/Aurie/shared.hpp" build/include/Aurie/
 cp "$YY/include/FunctionWrapper/FunctionWrapper.hpp" build/include/FunctionWrapper/
 git -C ../../external/YYToolkit rev-parse HEAD > build/YYTK_SOURCE_COMMIT.txt
-"${CXX[@]}" /std:c++latest /LD /DNDEBUG /DYYTK_DEFINE_INTERNAL=0 /I build/include \
+"${CXX[@]}" /std:c++latest /LD /DNDEBUG /DYYTK_DEFINE_INTERNAL=0 /I build/include /I ../../modloader/yyc_interop/include /I ../../modloader/include \
     source/ModuleMain.cpp source/RuntimeBridge.cpp source/InspectorBridge.cpp source/InspectorProtocol.cpp \
     source/InspectorValue.cpp source/InspectorSampler.cpp source/ScalarWrite.cpp source/ScalarWriter.cpp source/TcpRelay.cpp build/include/YYToolkit/YYTK_Shared_Types.cpp \
     /link "${LINKCOMMON[@]}" /OUT:build/RunnerEditor.dll /IMPLIB:build/RunnerEditor.lib /PDB:build/RunnerEditor.pdb \

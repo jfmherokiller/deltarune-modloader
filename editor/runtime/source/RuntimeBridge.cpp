@@ -101,13 +101,21 @@ static std::string Quote(const char* text) {
 static std::string Encode(const Snapshot& value) {
     const uint64_t now = GetTickCount64();
     const uint64_t age = value.sampledAt && now >= value.sampledTick ? now - value.sampledTick : 9007199254740991ULL;
+    std::string scripts = "[";
+    for (uint8_t i = 0; i < value.scriptCount; ++i) {
+        const auto& script = value.scripts[i];
+        if (i) scripts += ',';
+        scripts += "{\"name\":" + Quote(script.name) + ",\"calls\":" + std::to_string(script.calls) +
+            ",\"address\":" + std::to_string(script.address) + "}";
+    }
+    scripts += ']';
     std::string json = "{\"protocol\":1,\"pid\":" + std::to_string(GetCurrentProcessId()) +
         ",\"room\":" + (value.hasRoom ? Quote(value.room) : "null") +
         ",\"events\":" + std::to_string(value.events) +
         ",\"sampledAt\":" + std::to_string(value.sampledAt) +
         ",\"ageMs\":" + std::to_string(age) +
         ",\"runnerType\":\"" + std::string(value.runnerType == RunnerType::VM ? "vm" :
-            value.runnerType == RunnerType::YYC ? "yyc" : "unknown") + "\",\"capabilities\":{\"inspect\":true,\"liveCode\":false,\"liveAssets\":false" +
+            value.runnerType == RunnerType::YYC ? "yyc" : "unknown") + "\",\"scripts\":" + scripts + ",\"capabilities\":{\"inspect\":true,\"liveCode\":false,\"liveAssets\":false" +
         (value.inspectVariables ? ",\"inspectVariables\":true" : "") +
         (value.writeScalars ? ",\"writeScalars\":true,\"writeBuiltins\":true" : "") + "}}\n";
     return json.size() <= MaxMessageBytes ? json : std::string{};

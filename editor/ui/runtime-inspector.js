@@ -14,6 +14,7 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
   };
   const empty = () => ({rows:[],more:false,busy:false,error:'',sample:null,ticket:0});
   let fields=empty(), instances=empty();
+  let scriptRows=[], scriptSort={key:'calls',descending:true};
   let pid=null, room=null, capable=false, visible=false, mode='globals', selected=null, generation=0;
   // Writes: capability from telemetry; `writes` is this connection's authorization.
   let writeCapable=false, writes={enabled:false,busy:false,runnerType:null}, editing=null, writeNotice=null;
@@ -274,18 +275,33 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
     $('#runtime-more-instances').hidden=!instances.more;
     $('#runtime-more-instances').disabled=!available() || instances.busy || instances.rows.length>=LIMIT;
   }
+  function renderScripts() {
+    const query=$('#runtime-script-filter').value.toLowerCase();
+    const rows=scriptRows.filter(row=>row.name.toLowerCase().includes(query)).sort((a,b)=>{
+      const order=scriptSort.key==='calls' ? a.calls-b.calls : a.name.localeCompare(b.name);
+      return scriptSort.descending ? -order : order;
+    });
+    const body=$('#runtime-scripts tbody'); body.replaceChildren();
+    for(const row of rows) {
+      const tr=node('tr'); tr.append(node('td',row.name),node('td',String(row.calls)),node('td',row.address ? `0x${row.address.toString(16)}` : '—')); body.append(tr);
+    }
+    $('#runtime-script-status').textContent=pid===null ? 'Connect to a runtime to view call counts.' :
+      rows.length ? `${rows.length} shown / ${scriptRows.length} counted. Refreshes every telemetry sample.` : 'No counted script calls yet.';
+  }
   function render() {
     $('#runtime-context').textContent=pid===null ? 'No process attached' : `Process ${pid} · Room ${room ?? 'unknown'}`;
     $('#runtime-notice').textContent=notice;
     $('#runtime-notice').hidden=!notice;
     $('#runtime-content').hidden=!available();
     $('#runtime-instance-browser').hidden=mode!=='instances';
+    $('#runtime-script-panel').hidden=mode!=='scripts';
+    $('#runtime-field-panel').hidden=mode==='scripts';
     $('#runtime-content').classList.toggle('with-instances',mode==='instances');
-    for(const kind of ['globals','instances']) {
-      $(`#runtime-${kind}`).classList.toggle('active',mode===kind);
-      $(`#runtime-${kind}`).setAttribute('aria-pressed',String(mode===kind));
+    for(const kind of ['globals','instances','scripts']) {
+      $(`#runtime-${kind==='scripts' ? 'scripts-tab' : kind}`).classList.toggle('active',mode===kind);
+      $(`#runtime-${kind==='scripts' ? 'scripts-tab' : kind}`).setAttribute('aria-pressed',String(mode===kind));
     }
-    renderFields(); renderInstances(); sampleAge(); renderWrites();
+    renderFields(); renderInstances(); renderScripts(); sampleAge(); renderWrites();
   }
   async function request(section,append=false) {
     if(!available()) return;
@@ -333,10 +349,15 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
     if(mode===next) return;
     mode=next;
     clear(available() ? '' : notice); $('#runtime-field-filter').value=''; $('#runtime-instance-filter').value='';
-    request(mode==='globals' ? 'fields' : 'instances');
+    if(mode!=='scripts') request(mode==='globals' ? 'fields' : 'instances');
   }
   $('#runtime-globals').onclick=()=>changeMode('globals');
   $('#runtime-instances').onclick=()=>changeMode('instances');
+  $('#runtime-scripts-tab').onclick=()=>changeMode('scripts');
+  $('#runtime-script-filter').oninput=renderScripts;
+  for(const button of document.querySelectorAll('#runtime-scripts [data-sort]')) button.onclick=()=>{
+    const key=button.dataset.sort; scriptSort={key,descending:scriptSort.key===key ? !scriptSort.descending : key==='calls'}; renderScripts();
+  };
   $('#runtime-field-filter').oninput=renderFields;
   $('#runtime-instance-filter').oninput=renderInstances;
   $('#runtime-refresh-fields').onclick=()=>request('fields');
@@ -351,10 +372,11 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
   return {
     setVisible(value) {
       visible=value;
-      if(value && available() && !fields.sample && !instances.sample && !fields.busy && !instances.busy && !fields.error && !instances.error)
+      if(value && available() && mode!=='scripts' && !fields.sample && !instances.sample && !fields.busy && !instances.busy && !fields.error && !instances.error)
         request(mode==='globals' ? 'fields' : 'instances');
     },
     snapshot(sample) {
+      if(Array.isArray(sample.scripts)) scriptRows=sample.scripts;
       const wasConnected=pid!==null;
       const nextCapability=sample.capabilities?.inspectVariables===true && typeof api.inspect==='function';
       const nextWrites=nextCapability && sample.capabilities?.writeScalars===true && typeof api.write==='function';
@@ -365,7 +387,7 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
       }
       const changed=sample.pid!==pid || sample.room!==room || nextCapability!==capable || nextWrites!==writeCapable;
       pid=sample.pid; room=sample.room; capable=nextCapability; writeCapable=nextWrites;
-      if(!changed) return;
+      if(!changed) { renderScripts(); return; }
       clear(!capable ? 'Connector update needed: this bridge does not support variable inspection. Update RunnerEditor and reconnect.' :
         wasConnected ? 'Runtime context changed. Previous values cleared. Refresh to inspect this room.' : '');
       if(!wasConnected && visible && capable) request(mode==='globals' ? 'fields' : 'instances');

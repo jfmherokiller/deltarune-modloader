@@ -22,6 +22,7 @@ async function syntheticInspector(pid = process.pid) {
   ];
   const telemetry = net.createServer(socket => socket.end(JSON.stringify({
     protocol:1,pid,room:state.room,events:12,ageMs:0,sampledAt:Date.now(),runnerType:'unknown',
+    scripts:[{name:'gml_Script_fixture_hot',calls:state.revision,address:0},{name:'gml_Script_fixture_cold',calls:1,address:4660}],
     capabilities:{inspect:true,inspectVariables:state.capability,liveCode:false,liveAssets:false}
   })+'\n'));
   const inspector = net.createServer(socket => {
@@ -95,6 +96,24 @@ test('Runtime Explorer reads paged typed globals without a mod and never interpr
     assert.equal(await page.locator('#runtime-fields tbody tr').count(),64);
     assert.equal(await page.getByRole('button',{name:'Apply live',exact:true}).isDisabled(),true);
     assert.match(await page.locator('#runtime-sample-age').innerText(),/ago|ms|seconds/);
+  } finally {if(ui) await ui.close();await fixture.close();}
+});
+
+test('Script panel filters and sorts GmScriptHooks call-count snapshots', {timeout:30000}, async()=>{
+  const fixture=await syntheticInspector(); let ui;
+  try {
+    ui=await launchFixture(); const {page}=ui;
+    await page.getByRole('button',{name:'Runtime Explorer',exact:true}).click();
+    await connectFixture(page,fixture.pid);
+    await page.getByRole('button',{name:'Scripts',exact:true}).click();
+    await page.getByRole('cell',{name:'gml_Script_fixture_hot',exact:true}).waitFor();
+    assert.equal(await page.locator('#runtime-scripts tbody tr').count(),2);
+    assert.match(await page.locator('table#runtime-scripts').innerText(),/0x1234/);
+    await page.getByRole('searchbox',{name:'Filter scripts',exact:true}).fill('cold');
+    assert.equal(await page.locator('#runtime-scripts tbody tr').count(),1);
+    await page.getByRole('searchbox',{name:'Filter scripts',exact:true}).fill('');
+    await page.getByRole('button',{name:'Name',exact:true}).click();
+    assert.equal(await page.locator('#runtime-scripts tbody tr td').first().innerText(),'gml_Script_fixture_cold');
   } finally {if(ui) await ui.close();await fixture.close();}
 });
 

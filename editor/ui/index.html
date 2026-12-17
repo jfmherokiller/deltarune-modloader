@@ -20,7 +20,7 @@
 <section class="workspace pane"><div class="workspace-heading"><span>Workspace 1</span><span id="workspace-mode">Loose files</span></div><nav class="workspace-switch" aria-label="Workspace view"><button id="show-files" class="active" aria-pressed="true">File editor</button><button id="show-runtime" aria-pressed="false">Runtime Explorer</button></nav><div id="file-workspace"><div id="tabs" role="tablist" aria-label="Open resources"></div><div id="event-strip" hidden></div><div id="document-area"><div id="welcome"><div class="welcome-mark">R</div><h1>Your game. Your workspace.</h1><p>Open a loose-mod folder to edit scripts, object events, sprites, and sounds.</p><dl><dt>Ctrl + P</dt><dd>Find a resource</dd><dt>Ctrl + S</dt><dd>Save the current file</dd><dt>Ctrl + Shift + F</dt><dd>Search across saved files</dd></dl><p class="muted">Game files stay untouched. Saving does not apply changes to a running game.</p></div><div id="code-editor" hidden></div><div id="asset-preview" hidden></div></div><div class="document-status"><span id="document-path">No resource selected</span><span id="cursor">—</span></div></div>
 <section id="runtime-explorer" aria-label="Runtime Explorer" hidden>
   <header class="explorer-header"><div><h1>Runtime Explorer</h1><p id="runtime-context" class="muted">No process attached</p></div><div class="explorer-write-controls"><span id="runtime-write-badge" class="readonly-badge">Read-only</span><button id="runtime-writes" hidden>Enable writes…</button></div></header>
-  <nav class="explorer-tabs" aria-label="Runtime view"><button id="runtime-globals" class="active" aria-pressed="true">Globals</button><button id="runtime-instances" aria-pressed="false">Instances</button></nav>
+  <nav class="explorer-tabs" aria-label="Runtime view"><button id="runtime-globals" class="active" aria-pressed="true">Globals</button><button id="runtime-instances" aria-pressed="false">Instances</button><button id="runtime-scripts-tab" aria-pressed="false">Scripts</button></nav>
   <p id="runtime-notice" role="status">Connect to a runtime to inspect variables. No mod folder is required.</p>
   <div id="runtime-content" hidden>
     <section id="runtime-instance-browser" aria-label="Loaded instances" hidden>
@@ -28,7 +28,13 @@
       <label class="explorer-filter">Filter loaded instances<input id="runtime-instance-filter" type="search" aria-label="Filter loaded instances" placeholder="Object name or instance ID…"></label>
       <div id="runtime-object-groups"></div><p id="runtime-instance-status" class="muted" role="status"></p><button id="runtime-more-instances" hidden>Load more instances</button>
     </section>
-    <section class="runtime-field-panel" aria-label="Typed runtime fields">
+    <section id="runtime-script-panel" class="runtime-field-panel" aria-label="Script call counts" hidden>
+      <div class="explorer-actions"><h2>Script call counts</h2></div>
+      <label class="explorer-filter">Filter scripts<input id="runtime-script-filter" type="search" aria-label="Filter scripts" placeholder="Script name…"></label>
+      <div class="runtime-table-scroll"><table id="runtime-scripts"><thead><tr><th scope="col"><button data-sort="name">Name</button></th><th scope="col"><button data-sort="calls">Calls</button></th><th scope="col">Native address</th></tr></thead><tbody></tbody></table></div>
+      <p id="runtime-script-status" class="muted" role="status"></p>
+    </section>
+    <section id="runtime-field-panel" class="runtime-field-panel" aria-label="Typed runtime fields">
       <div class="explorer-actions"><h2 id="runtime-field-title">Global variables</h2><button id="runtime-refresh-fields">Refresh fields</button></div>
       <label class="explorer-filter">Filter loaded fields<input id="runtime-field-filter" type="search" aria-label="Filter loaded fields" placeholder="Name, type, source or value…"></label>
       <p id="runtime-field-status" class="muted" role="status"></p>
