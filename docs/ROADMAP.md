@@ -624,22 +624,52 @@ Goal: the modloader works on more GameMaker versions, not only 2.3+ x64. First t
 Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df767427 (57) and t_b9edafc1 (58)
 -> t_5838c113 (59) -> t_aba806c5 (60) -> t_5456c1e1 (61) and t_7ee05d02 (62).
 
-56. **[research] M: runner families and the port's base.** Matrix of GM runner versions (1.4 x86,
-    GMS2 pre-2.3 x86/x64, 2.3+ x64 VM/YYC), the structures each of our layers depends on, which
-    installed games cover each family, and whether to port Aurie/YYToolkit to x86 or add a family
-    layer of our own. Output `docs/runner_families.md`; adjust 57-62.
+56. ~~**[research] M: runner families and the port's base.**~~ **Done (2026-12-17, t_4fab24ea):**
+    `docs/runner_families.md` (family matrix, per-layer struct/convention table with addresses for
+    UNDERTALE, DELTARUNE and DEM, recommendation) and `RE/14_undertale_structures.md` (UT runner
+    structures, every anchor resolved by `tools/ida/ida_gm14_resolve.py`). `tools/runner_scan.py
+    --sweep` found three local GameMaker games (UT 1.4 x86, DELTARUNE 2022.8-2023 x64 VM, DEM 2024+
+    x64 YYC); none for GMS2 2.0-2.2 or 2.3-2022.6. Decision: **upstream Aurie x86 + our own
+    family layer** (`runner_family.hpp` offset tables + a GmCore interface with the YYTK subset
+    we use). No YYTK port: YYTK Next unloads itself on UT (no `YYRunnerInterface`) and is
+    2.3-typed throughout. No YYTK Legacy: not Aurie-based, has a separate plugin API, unmaintained. UT starts
+    under Proton in a private prefix (vanilla start check).
 57. **[feature] M: 32-bit bootstrap proxy.** x86 `version.dll` from the same source, modules picked
-    by process architecture, x86 in the release zip and Linux CI (32-bit Wine smoke).
+    by process architecture, x86 in the release zip and Linux CI (32-bit Wine smoke). Ship
+    upstream `AurieCore-x86.dll` 2.0.2 (same version as our x64 AurieCore) in the x86 module
+    folder; check that its early-launch detection works under Proton with our
+    `NtQueryInformationThread` fix (MinHook x86 needs `hde32`). The clang-cl sysroot has only
+    x86_64 libraries; add x86 libraries (`xwin` or `tools/msvc_sysroot.py`) and an i686 target to
+    `tools/clang-cl-env.sh`. Do not ship YYToolkit on x86 (it unloads itself on 1.4).
 58. **[feature] M: x86 and per-family resolvers.** `image_scan.hpp` x86 code references and function
-    bounds without `.pdata`; per-family anchor tables (1.4 sandbox wording, replacements for
-    "not in bundle" and the code-list string); same rules in the Python tools.
+    bounds without `.pdata`; per-family anchor tables; same rules in the Python tools. The 1.4
+    anchors are known (`RE/14`, last table): sandbox string with `\n`; `"RunnerLoadGame: %s\n"`
+    instead of `"not in bundle"`; CCode RTTI vtable writers instead of the code-list string;
+    `05 60 79 FE FF 50 E8` for `Script_Data`; the handler table found by `[0x19] == DoCall`. Add
+    `runner_family.hpp`: run-time family detection and offset tables (CCode, VMBuffer, VMExec,
+    frame, CScript, 80-byte built-in entries, RValue kinds) and the x86 calling-convention typedefs.
 59. **[feature] M: loose-file mods on GMS 1.4.** LooseMods x86, data.win handover (or `-game`),
-    bytecode-16 compile, sprites, sounds, loose `.ogg`; an UNDERTALE sample mod.
+    bytecode-16 compile, sprites, sounds, loose `.ogg`; an UNDERTALE sample mod. UT's
+    `ReadEntireFile` has the same `(path, int* size)` shape and `RunnerLoadGame` reads the game
+    file through it, so the x64 handover design applies unchanged.
 60. **[feature] L: runtime layer on x86 / pre-2.3.** Built-ins, variables, instances, script hooks
-    and ModHost (plugins, mod-storage built-ins) on UNDERTALE.
-61. **[feature] M: runtime GML on bytecode 16.** `CompileAndRun` on UNDERTALE.
+    and ModHost (plugins, mod-storage built-ins) on UNDERTALE. First add **GmCore**: the YYTK
+    subset our code calls (`CreateCallback`, `CallBuiltin[Ex]`, `GetGlobalInstance`,
+    `Get/SetBuiltin`, `GetScriptData`, `GetNamedRoutineIndex/Pointer`, `GetVariableSlot`,
+    `GetInstanceMember`, `EnumInstanceMembers`, `ExecuteCodeObject`) as one Aurie interface.
+    On x64 it forwards to YYTK; on 1.4 it is native (`Code_Function_Find` + `the_functions`, a
+    `Code_Execute` detour, `g_pGlobal`, YYObjectBase slots, `Script_Data`, `VM::Exec`). Then
+    move `vm_hooks.hpp`/`script_hooks.hpp`/ModHost onto it. 1.4 differences: no frame magic,
+    `exit` returns real 0, VMExec has no `CCode*`, no argument padding.
+61. **[feature] M: runtime GML on bytecode 16.** `CompileAndRun` on UNDERTALE, with `VM::Exec`
+    (cdecl, 9 args) in place of YYTK `ExecuteCodeObject`. The gmlo operand fix-up needs a bytecode-16
+    rule set, and the built-in ids come from the 80-byte table.
 62. **[feature] M: Runner Studio and an example mod on x86.** Read-only live inspector on 1.4 and a
-    small UNDERTALE cheat/example mod in the release.
+    small UNDERTALE cheat/example mod in the release. Instances come from the id hash map, and
+    variables from YYObjectBase slots (VARI id - 100000) through GmCore.
+63. **[test] M: GMS2 2.0-2.2 (x86/x64) and 2.3-2022.6 runners.** No local game exists for either
+    family (`runner_scan.py --sweep`). When one is available, run the sweep and `RE/14`-style
+    anchor checks, then add its offset table to `runner_family.hpp`. No card yet.
 
 ## What goes upstream (proposed policy)
 

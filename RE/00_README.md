@@ -57,6 +57,7 @@ logic.
 | [11_file_io.md](11_file_io.md) | Runner file I/O on DELTARUNE (VM) and Dwarf Eats Mountain (YYC): `ReadEntireFile`, its bundle/sandbox wrappers, per-builtin paths, and RVA-free signatures (`tools/file_io_sigs.py`) |
 | [12_yyc_assets_and_code.md](12_yyc_assets_and_code.md) | Asset replacement (sprites, sounds, fonts) and loose GML on YYC vs VM: YYC data.win patching for assets (verified on Dwarf Eats Mountain), audio-group rule, runtime `sprite_assign`/`audio_create_stream`, where `ExecuteCodeObject`/`gm::Redirect` fit (`tools/audiogroup_dat.py`) |
 | [13_undertale_runner.md](13_undertale_runner.md) | UNDERTALE (GMS 1.4, 32-bit) checked against our runner anchors: what loads, which strings exist, what an x86 port would need (`tools/runner_scan.py`) |
+| [14_undertale_structures.md](14_undertale_structures.md) | UNDERTALE runner structures for the 32-bit port: RValue, YYObjectBase/CInstance, CCode/VMBuffer/CScript, VM frames and handlers, built-in table, file IO, D3D9, with addresses and the anchor each is found by (`tools/ida/ida_gm14_resolve.py`); family comparison in `docs/runner_families.md` |
 | `cheatengine/` | CE Lua resolver (`deltarune_stats.lua`) + usage/stat-reference README for gold/TP/HP |
 | `gml_builtins_manifest.json` | Machine-readable: every builtin → address, argc, aliases |
 

@@ -54,3 +54,15 @@ LEA scan are x64-only.
   which could replace the in-process handover.
 
 Related: research card t_d3e0b33f (running UNDERTALE inside DELTARUNE).
+
+## Follow-up (2026-12-17, ROADMAP 56)
+
+- Structures, addresses and the 1.4 replacement anchors: `RE/14_undertale_structures.md`. Every
+  missing anchor above has a 1.4 replacement: `"RunnerLoadGame: %s\n"`, the CCode RTTI vtable
+  writers for the code list, and the save-mapper string, which ends in `\n`.
+- Port base and family matrix: `docs/runner_families.md`. Upstream Aurie has an x86 build; YYToolkit
+  Next unloads itself on UT (no `YYRunnerInterface`), so the runtime layer goes through our own
+  family layer instead.
+- Start check: the vanilla game runs under Proton (Proton-CachyOS, a fresh private prefix,
+  `proton run UNDERTALE.exe` with `SteamAppId=391540`). It opens a 640x480 `UNDERTALE` window in
+  about 2 minutes on first prefix creation. The install was not modified.

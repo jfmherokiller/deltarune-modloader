@@ -2,6 +2,12 @@
 """Check a GameMaker game against the modloader's runner anchors (stdlib only).
 
     python3 tools/runner_scan.py <game dir or runner.exe> [...] [--json]
+    python3 tools/runner_scan.py --sweep <library root> [...] [--json]
+
+--sweep walks each root (depth <= 5) for GameMaker games: a data.win next to a Windows exe,
+or a Windows exe that carries the data.win inside (GMS 1.x single-exe builds), and prints one
+line per game with its runner family (FAMILIES below, docs/runner_families.md). Linux/macOS
+builds (game.unx / game.ios) are listed but not analysed.
 
 For each game: runner exe architecture (Aurie/YYToolkit and our version.dll are x64-only),
 imports (VERSION.dll = our proxy can load), the anchor strings our resolvers search for
@@ -63,13 +69,16 @@ def pe_info(path):
     return d, {"machine": hex(mach), "64bit": is64, "imports": dlls, "timestamp": ts,
                "size": len(d), "sections": [s[0] for s in secs]}
 
-def datawin(path):
+def datawin(path, offset=0):
+    """Chunk list and GEN8 facts of a data.win (or of a FORM embedded in a file at offset)."""
     f = open(path, "rb")
+    f.seek(offset)
     hdr = f.read(8)
     assert hdr[:4] == b"FORM"
+    end = offset + 8 + struct.unpack("<I", hdr[4:])[0]
     chunks = []
     gen8 = None
-    while True:
+    while f.tell() < end:
         h = f.read(8)
         if len(h) < 8:
             break
@@ -89,6 +98,122 @@ def datawin(path):
     return info
 
 
+# Runner families, newest first, decided from data.win (bytecode, chunk set) and the exe's
+# embedded runner version. docs/runner_families.md has the full matrix.
+# PSEM/PSYS (2023.2+) are not a reliable marker: DELTARUNE's 2023.6-format data.win has none.
+FAMILIES = [
+    ("2024+", "UILR chunk, or a 2024.x+ version string in the exe (DEM)"),
+    ("2022.8-2023", "FEAT chunk (2022.8+), no UILR (DELTARUNE)"),
+    ("2.3-2022.6", "SEQN/TAGS/FEDS chunks (2.3+), no FEAT"),
+    ("2.0-2.2", "bytecode 17 without the 2.3 chunks"),
+    ("1.4", "bytecode <= 16 (GMS 1.x; UNDERTALE)"),
+]
+
+
+def family(dw, vers):
+    """Family name for one game (see FAMILIES); dw = datawin() result or None."""
+    if not dw:
+        return "?"
+    ch = set(dw["chunks"])
+    if "UILR" in ch or any(v.startswith(("2024.", "2025.", "2026.")) for v in vers):
+        return "2024+"
+    if "FEAT" in ch:
+        return "2022.8-2023"
+    if ch & {"SEQN", "TAGS", "FEDS"}:
+        return "2.3-2022.6"
+    if (dw.get("bytecode_version") or 0) >= 17:
+        return "2.0-2.2"
+    return "1.4"
+
+
+def embedded_form(path):
+    """File offset of a data.win (FORM....GEN8) appended to an exe (PE overlay), or None.
+    Reads only the headers and the first 1 MB of the overlay, so sweeps stay fast."""
+    with open(path, "rb") as f:
+        h = f.read(4096)
+        if h[:2] != b"MZ":
+            return None
+        pe = struct.unpack_from("<I", h, 0x3C)[0]
+        if pe + 24 > len(h) or h[pe:pe + 4] != b"PE\0\0":
+            return None
+        nsec = struct.unpack_from("<H", h, pe + 6)[0]
+        so = pe + 24 + struct.unpack_from("<H", h, pe + 20)[0]
+        end = 0
+        for i in range(nsec):
+            if so + 40 * i + 24 > len(h):
+                return None
+            rsz, raw = struct.unpack_from("<II", h, so + 40 * i + 16)
+            end = max(end, raw + rsz)
+        f.seek(end)
+        tail = f.read(1 << 20)
+    m = re.search(rb"FORM....GEN8", tail, re.S)
+    return end + m.start() if m else None
+
+
+def sweep(roots, as_json):
+    import time
+    rows, seen = [], set()
+    for root in roots:
+        root = os.path.abspath(root)
+        base = root.rstrip(os.sep).count(os.sep)
+        for dp, dns, fns in os.walk(root):
+            if dp.count(os.sep) - base >= 5:
+                dns[:] = []
+            low = {f.lower(): f for f in fns}
+            exes = [os.path.join(dp, f) for f in fns if f.lower().endswith(".exe")
+                    and not re.search(r"(?i)unins|crash|setup|redist|vc_?redist|dxsetup", f)]
+            dw, off = None, None
+            if "data.win" in low:
+                if not exes:
+                    continue
+                dw = os.path.join(dp, low["data.win"])
+                exes.sort(key=os.path.getsize, reverse=True)
+                exe = exes[0]
+            elif "game.unx" in low or "game.ios" in low:
+                rows.append({"dir": dp, "family": "?", "note": "non-Windows build ("
+                             + ("game.unx" if "game.unx" in low else "game.ios") + ")"})
+                continue
+            else:
+                # GMS 1.x single-exe packaging: data.win appended to the runner
+                emb = [(e, embedded_form(e)) for e in exes if (1 << 20) < os.path.getsize(e) < (1 << 30)]
+                emb = [x for x in emb if x[1] is not None]
+                if not emb:
+                    continue
+                exe, off = emb[0]
+                dw = exe
+            if exe in seen:
+                continue
+            seen.add(exe)
+            try:
+                d, pi = pe_info(exe)
+                dwi = datawin(dw, off or 0)
+            except Exception as e:  # not a PE / truncated / odd layout
+                rows.append({"dir": dp, "family": "?", "note": f"unreadable: {e!r}"})
+                continue
+            vers = sorted(set(m.decode() for m in re.findall(rb"\b20\d\d\.\d+\.\d+\.\d+\b", d)))[:4]
+            rows.append({"dir": dp, "exe": os.path.basename(exe),
+                         "arch": "x64" if pi["64bit"] else "x86",
+                         "version_dll": any(i.lower() == "version.dll" for i in pi["imports"]),
+                         "d3d": sorted({i.lower() for i in pi["imports"]
+                                        if re.match(r"(?i)d3d(x)?(9|10|11|12)", i)}),
+                         "timestamp": pi["timestamp"], "runner_version": vers,
+                         "bytecode": dwi.get("bytecode_version"),
+                         "kind": "VM" if dwi.get("CODE_chunk_bytes") else "YYC",
+                         "embedded": off is not None, "family": family(dwi, vers)})
+    if as_json:
+        print(json.dumps(rows, indent=1))
+        return
+    for r in rows:
+        if "exe" not in r:
+            print(f"{r['family']:9} {r['dir']}  [{r['note']}]")
+            continue
+        y = time.strftime("%Y-%m", time.gmtime(r["timestamp"]))
+        print(f"{r['family']:9} {r['arch']:4} {r['kind']:4} bc{r['bytecode']!s:3} {y} "
+              f"{'VERSION.dll' if r['version_dll'] else 'no-VERSION':11} {','.join(r['d3d']) or '-':14} "
+              f"{','.join(r['runner_version']) or '-':14} {r['dir']}/{r['exe']}"
+              + (" (data.win in exe)" if r["embedded"] else ""))
+
+
 def find(arg):
     if os.path.isfile(arg):
         d = os.path.dirname(arg)
@@ -102,6 +227,8 @@ def main():
     args = [a for a in sys.argv[1:] if a != "--json"]
     if not args:
         sys.exit(__doc__)
+    if args[0] == "--sweep":
+        return sweep(args[1:], "--json" in sys.argv)
     out = {}
     for a in args:
         exe, dw = find(a)
@@ -121,7 +248,8 @@ def main():
               f"runner version: {', '.join(v['version_strings']) or 'not embedded'}")
         if w:
             kind = "VM (CODE chunk)" if w.get("CODE_chunk_bytes") else "YYC (no CODE chunk)"
-            print(f"   data.win: bytecode {w.get('bytecode_version')}, {kind}")
+            print(f"   data.win: bytecode {w.get('bytecode_version')}, {kind}, "
+                  f"family {family(w, v['version_strings'])}")
         for (s, n), why in zip(v["anchors"].items(), ANCHORS.values()):
             print(f"   {n:5}  {s[:58]:60} {why}")
 
