@@ -2,6 +2,41 @@
 
 How the in-game tests for ROADMAP tasks 33, 34 and 14 were run, and what they found.
 
+## Summary
+
+| ROADMAP | Test | Result | Verified by | Evidence |
+|---|---|---|---|---|
+| 33 | CheatMenu inside a battle (incl. freeze during the bullet phase) | **Pass** | Owner, in game, 2026-11-14 (t_ac5d7b59) | ROADMAP 33 |
+| 34 | DialogueBacklog: open, scroll, close in overworld and battle | **Pass** | Owner, in game, 2026-11-14 (t_ab18f3a0) | ROADMAP 34, `RE/TODO.md` |
+| 14 | Runner Studio reconnect after a chapter transition | **Pass**: 7/7 transitions plus 1 Return to Title, 1.3–21 s, live read correct each time | Probe + operator, 2026-12-17 (t_0613158a) | `docs/testing/evidence/roadmap14/` |
+
+All three are marked done in `docs/ROADMAP.md`.
+
+### Outstanding issues
+
+- **ROADMAP 14 follow-up (DLL):** `editor/runtime/source/TcpRelay.cpp` `UnixIdentity()` records
+  wineserver's PID and start time under Proton, not the game's. The client works around it by
+  probing each bridge. Not urgent.
+- **DialogueBacklog:** some details are still untested in game; they are listed in `RE/TODO.md`.
+- **Test driver:** xdotool's key-up can get lost across `game_change`. Send `xdotool keyup z`
+  after a transition key (handled in the notes below; not an editor or game bug).
+- **Unexplained exit:** the game exited normally once between runs 3 and 4 (04:42:09). Probably
+  closed by the operator; not reproduced.
+
+### Restore verified (2026-12-17, t_e1ae7712)
+
+- No game, Proton or wineserver processes were running before the check.
+- `md5sum -c manifest_before.md5` over the install (without `mus/`) passes for all 16,839 files,
+  with no extra and no missing files. This includes `data.win` and all five
+  `chapterN_windows/data.win`.
+- The prefix save folder, `mods/aurie` and `mods/modloader.ini` are byte-identical to the backup
+  (`diff -r`, `cmp`).
+- The game was not launched again afterwards: any launch rewrites the loader logs and
+  `runnercompiler` caches, which would undo the verified state.
+- The backup is kept outside the repo as `t_0613158a_backup/` (the working copy plus a durable
+  copy in a local backups folder). It holds `manifest_before.md5`, `manifest_after.md5`,
+  `manifest_restored.md5`, `saves/`, `aurie/`, `modloader.ini` and the loader logs.
+
 ## Setup
 
 - Launch: `scripts/dr_game.sh start` runs Proton directly (not `steam -applaunch`) and holds a
