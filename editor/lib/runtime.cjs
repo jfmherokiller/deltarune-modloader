@@ -71,8 +71,20 @@ async function processAlive(entry) {
   try {
     const stat = await require('node:fs/promises').readFile(`/proc/${entry.unixPid}/stat`, 'utf8');
     const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return entry.unixStart === undefined || fields[19] === entry.unixStart; // field 22 overall
+    if (entry.unixStart !== undefined && fields[19] !== entry.unixStart) return false; // field 22 overall
   } catch { return false; }
+  // Under Proton the DLL's read of /proc/self/stat is served by wineserver, so the entry names
+  // wineserver, which outlives every chapter process of the prefix (and keeps their listening
+  // sockets open). Such an identity proves nothing about the game process itself.
+  try {
+    const comm = (await require('node:fs/promises').readFile(`/proc/${entry.unixPid}/comm`, 'utf8')).trim();
+    if (comm === 'wineserver') return null;
+  } catch { return false; }
+  return true;
+}
+// True when the bridge answers a snapshot request at all (any age), within the usual deadline.
+async function answers(pid) {
+  try { await readFrame(pid, 'snapshot', MAX_MESSAGE_BYTES, value => value); return true; } catch { return false; }
 }
 async function snapshot(pid) {
   return readFrame(pid, 'snapshot', MAX_MESSAGE_BYTES, value => validate(value, pid));
@@ -264,16 +276,22 @@ async function discoverRegistry() {
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   const pids = [...new Set(names.map(name => REGISTRY_NAME.exec(name)).filter(Boolean)
     .map(match => Number(match[1])).filter(validPid))].sort((a, b) => a - b).slice(0, 256);
-  const found = [];
-  for (const pid of pids) {
+  const remove = pid => fs.rm(path.join(registryDir(), `RunnerEditor-${pid}.json`), { force: true });
+  const found = await Promise.all(pids.map(async pid => {
     let entry;
-    try { entry = await registryEntry(pid); } catch { continue; }
+    try { entry = await registryEntry(pid); } catch { return null; }
     const alive = await processAlive(entry);
-    if (alive === false) { await fs.rm(path.join(registryDir(), `RunnerEditor-${pid}.json`), { force: true }); continue; }
-    if (alive || await listening(entry.port)) found.push({ pid, endpoint: `tcp://127.0.0.1:${entry.port}` });
-    else await fs.rm(path.join(registryDir(), `RunnerEditor-${pid}.json`), { force: true });
-  }
-  return found;
+    if (alive === false) { await remove(pid); return null; }
+    if (alive === null) {
+      if (!await listening(entry.port)) { await remove(pid); return null; }
+      // The port may belong to an exited process whose socket wineserver still holds: only a
+      // bridge that answers a snapshot request (stale or not) is listed. The entry is kept, so a
+      // briefly stalled game is listed again once it answers.
+      if (entry.unixPid !== undefined && !await answers(pid)) return null;
+    }
+    return { pid, endpoint: `tcp://127.0.0.1:${entry.port}` };
+  }));
+  return found.filter(Boolean);
 }
 async function discover() {
   if (process.platform !== 'win32') return discoverRegistry();

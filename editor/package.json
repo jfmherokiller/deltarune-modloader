@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node scripts/electron-path.cjs --run .",
     "test": "node --test tests/*.test.cjs",
-    "test:ui": "node --test tests/ui.e2e.cjs tests/writes.e2e.cjs"
+    "test:ui": "node --test --test-concurrency=1 tests/ui.e2e.cjs tests/writes.e2e.cjs"
   },
   "dependencies": {
     "ace-builds": "1.44.0"

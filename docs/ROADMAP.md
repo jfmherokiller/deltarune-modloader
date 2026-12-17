@@ -307,8 +307,20 @@ BepInEx sits on top of its runtime libraries.
     **live-verified 2026-12-15**, all types/targets/edge cases pass) and t_a7e203cc (YYC,
     Dwarf). Results and the per-backend checklists are in `LIVE_INSPECTOR_PLAN.md`, "Tier B
     verification"; the live scripts and fixture mod are in `editor/tests/live/`.
-14. **[test] S: chapter-transition reconnection on DELTARUNE** (unverified,
-    `editor/runtime/README.md`).
+14. ~~**[test] S: chapter-transition reconnection on DELTARUNE.**~~ **Done (2026-12-17,
+    t_0613158a):** Runner Studio now follows the game across `game_change`. On a lost sample it
+    shows *Reconnecting…*, keeps retrying the lost PID and adopts exactly one bridge that was not
+    present at connect time; it gives up after 180 s. Live under Proton: 7 transitions (launcher ↔
+    chapters 2, 3 and 5) plus one Return to Title (`game_restart`, same process, no drop). Every
+    one reconnected without user action in 1.3–21 s, and the live global read (`global.chapter`)
+    returned the new chapter's value each time. The operator also checked it by hand in all
+    chapters. Two fixes came out of the run: the reconnect timer no longer waits on the lost
+    process before it runs discovery, and Linux discovery stops listing exited chapter processes
+    (their registry entries name wineserver, see below). Report: `docs/testing/ingame-test-session.md`.
+    Follow-up: `TcpRelay.cpp` `UnixIdentity()` reads `/proc/self/stat` through Wine, which
+    serves it from wineserver. Every entry therefore carries wineserver's PID and start time.
+    The client treats that identity as unknown and probes the bridge (`answers()` in
+    `editor/lib/runtime.cjs`). A DLL-side fix would need the real Unix PID of the game process.
 15. **[feature] M: a script panel.** List compiled scripts and events with their runtime index
     (from the registry), call counts from an opt-in counting hook, and on YYC the native address.
     This is the editor's view of the hook layer. `gm::Observe("")` gives the VM call counts now;

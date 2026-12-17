@@ -128,7 +128,15 @@ In particular, YYC does **not** imply support for loose GML or bytecode replacem
   Steam launch: fresh `PLACE_CHAPTER_SELECT_2x` snapshots and an advancing event
   counter from the confirmed DELTARUNE process. The connector was installed alone;
   existing loader/framework binaries were not replaced. Chapter-transition
-  reconnection, Dwarf Eats Mountain, and live Aurie unload remain unverified.
+  reconnection was verified live on 2026-12-17 (ROADMAP 14,
+  `docs/testing/ingame-test-session.md`). Dwarf Eats Mountain and live Aurie unload
+  remain unverified.
+* Linux registry entries: under Proton the `unixPid`/`unixStart` written by
+  `UnixIdentity()` are wineserver's, not the game's (Wine serves `/proc/self/stat` from
+  wineserver). wineserver also keeps an exited process's listening socket open. So after a
+  chapter change the old entry looks alive and its port still accepts connections. The
+  client treats a wineserver identity as unknown and lists the entry only if the bridge
+  answers a snapshot request.
 
 ## Read-only inspector v2
 

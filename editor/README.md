@@ -88,6 +88,18 @@ instances, with no renderer errors and values cleared on disconnect. Dwarf remai
 unverified. The installed connector was upgraded with a backup; no data.win or
 save files were written by this inspector.
 
+**Automatic reconnection.** When the connected process stops answering (exit, a stall,
+or a GameMaker `game_change` such as DELTARUNE's chapter switch, which starts a new
+process), the status changes to *Reconnecting…* and values are cleared. Runner Studio
+keeps asking the lost process and watches for a bridge that was not running when you
+connected. It resumes the lost process or adopts exactly one new one, then logs
+`Reconnected read-only to process N after X s`. If several new bridges appear it asks you
+to choose. **Disconnect** stops the attempt, and it gives up after 180 s. Writes are never
+carried over. Verified across 7 DELTARUNE chapter transitions on 2026-12-17
+(`docs/testing/ingame-test-session.md`).
+`node scripts/live-probe.cjs --out probe.jsonl` drives the real UI against a running game
+and logs every state change, reconnection and live read as JSON lines.
+
 Writes require a separately authorized command channel, lifetime/generation checks,
 and separate live tests for VM and YYC games. An
 in-game edit can be persisted by the game's own autosave; restart is not guaranteed

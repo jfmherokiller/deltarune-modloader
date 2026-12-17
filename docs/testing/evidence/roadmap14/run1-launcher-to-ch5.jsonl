@@ -1,0 +1,17 @@
+{"t":1797503169873,"s":2.06,"event":"editor-started"}
+{"t":1797503171036,"s":3.22,"event":"manual-connect","button":"Inspect process 452"}
+{"t":1797503171058,"s":3.24,"event":"editor-log","text":"Runner Studio ready. Open a mod folder or connect to a runtime bridge.","level":""}
+{"t":1797503171058,"s":3.24,"event":"state","status":"Disconnected","context":"No process attached","details":"Connect to a game running the RunnerEditor bridge. No process is attached."}
+{"t":1797503171261,"s":3.44,"event":"editor-log","text":"Connected read-only to process 452.","level":"success"}
+{"t":1797503171261,"s":3.44,"event":"state","status":"Connected","context":"Process 452 · Room PLACE_CHAPTER_SELECT_2x","details":"Process 452 Room PLACE_CHAPTER_SELECT_2x Runner Unknown Events 319870 Sample age 53 ms Mode Read-only inspection Live code and asset replacement are not implemented in this bridge."}
+{"t":1797503171457,"s":3.64,"event":"live-read","pid":452,"global":"chapter","missing":true,"pages":2,"ms":151,"status":"110 shown / 110 loaded. End of reported list."}
+{"t":1797503223060,"s":55.24,"event":"editor-log","text":"Runtime process 452 lost: Error invoking remote method 'runtime:snapshot': Error: Runtime snapshot is stale or missing monotonic age. Reconnecting automatically…","level":"error"}
+{"t":1797503223060,"s":55.24,"event":"state","status":"Reconnecting…","context":"No process attached","details":"Lost process 452 (Error invoking remote method 'runtime:snapshot': Error: Runtime snapshot is stale or missing monotonic age). Waiting for it to resume or for the game's next process (chapter change or restart)…"}
+{"t":1797503244231,"s":76.41,"event":"editor-log","text":"Reconnected read-only to process 924 after 19.0 s (was process 452).","level":"success"}
+{"t":1797503244231,"s":76.41,"event":"state","status":"Connected","context":"Process 924 · Room room_legend","details":"Process 924 Room room_legend Runner Unknown Events 1807 Sample age 215 ms Mode Read-only inspection Live code and asset replacement are not implemented in this bridge."}
+{"t":1797503245396,"s":77.58,"event":"live-read","pid":924,"global":"chapter","missing":true,"pages":2,"ms":984,"status":"Refresh to load fields."}
+{"t":1797503246059,"s":78.24,"event":"state","status":"Connected","context":"Process 924 · Room PLACE_LOGO","details":"Process 924 Room PLACE_LOGO Runner Unknown Events 3169 Sample age 194 ms Mode Read-only inspection Live code and asset replacement are not implemented in this bridge."}
+{"t":1797503248980,"s":81.16,"event":"state","status":"Connected","context":"Process 924 · Room PLACE_MENU","details":"Process 924 Room PLACE_MENU Runner Unknown Events 4724 Sample age 262 ms Mode Read-only inspection Live code and asset replacement are not implemented in this bridge."}
+{"t":1797503264965,"s":97.15,"event":"state","status":"Connected","context":"Process 924 · Room room_dw_fcastle_second_diner","details":"Process 924 Room room_dw_fcastle_second_diner Runner Unknown Events 19497 Sample age 261 ms Mode Read-only inspection Live code and asset replacement are not implemented in this bridge."}
+{"t":1797503347445,"s":179.63,"event":"editor-closing"}
+{"t":1797503347995,"s":180.18,"event":"editor-closed"}

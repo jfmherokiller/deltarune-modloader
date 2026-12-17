@@ -11,8 +11,7 @@ const { electronPath } = require('../scripts/electron-path.cjs');
 const launch = async options => electron.launch({ executablePath: await electronPath(), ...options });
 
 // Both endpoints are synthetic fixtures; no game is installed or launched.
-async function syntheticInspector() {
-  const pid = process.pid;
+async function syntheticInspector(pid = process.pid) {
   const state = { room:'SYNTHETIC_fixture_room', revision:1, error:null, delay:0, capability:true, commands:[], sockets:new Set(), held:null, globalCount:66, pageSize:{globals:64,instances:64,instance:64} };
   const field = (name,type,value,source='dynamic') => ({name,type,value,source,readOnly:true});
   const globals = () => [
@@ -176,11 +175,50 @@ test('failed pages and room changes clear values, and same-PID reconnect invalid
     assert.equal(await page.locator('#runtime-fields tbody tr').count(),64);
     assert.equal(await page.locator('#runtime-fields tbody tr td:last-child').first().innerText(),'7');
     await fixture.stopTelemetry();
-    await page.waitForFunction(()=>document.querySelector('#runtime-status').textContent==='Disconnected');
+    await page.waitForFunction(()=>document.querySelector('#runtime-status').textContent==='Reconnecting…');
     assert.equal(await page.locator('#runtime-fields tbody tr').count(),0);
     assert.equal(await page.locator('#runtime-object-groups button').count(),0);
     assert.equal(await page.locator('#runtime-sample-age').innerText(),'No variable sample');
   } finally {if(ui) await ui.close();await fixture.close();}
+});
+
+test('a lost runtime is followed to the one new process (chapter change) but never to a pre-existing one', {timeout:60000}, async()=>{
+  // SYNTHETIC: three fake processes. `bystander` exists before connecting, `next` appears later.
+  const first=await syntheticInspector(), bystander=await syntheticInspector(process.pid+400000);
+  bystander.state.room='SYNTHETIC_bystander_room';
+  let next, ui;
+  try {
+    ui=await launchFixture(); const {page}=ui;
+    await connectFixture(page,first.pid);
+    await page.getByRole('button',{name:'Runtime Explorer',exact:true}).click();
+    await page.locator('#runtime-fields tbody tr').first().waitFor();
+    await first.stopTelemetry();
+    await page.waitForFunction(()=>document.querySelector('#runtime-status').textContent==='Reconnecting…');
+    assert.equal(await page.locator('#runtime-fields tbody tr').count(),0);
+    assert.equal(await page.getByRole('button',{name:'Disconnect',exact:true}).isVisible(),true);
+    await page.waitForTimeout(2500); // the bystander must not be adopted
+    assert.equal(await page.locator('#runtime-status').innerText(),'Reconnecting…');
+    next=await syntheticInspector(process.pid+800000); next.state.room='SYNTHETIC_next_chapter'; next.state.revision=9;
+    await page.waitForFunction(()=>document.querySelector('#runtime-status').textContent==='Connected',null,{timeout:8000});
+    assert.match(await page.locator('#runtime-context').innerText(),new RegExp(`Process ${next.pid} · Room SYNTHETIC_next_chapter`));
+    assert.match(await page.locator('#log').innerText(),new RegExp(`Reconnected read-only to process ${next.pid} after [0-9.]+ s \\(was process ${first.pid}\\)`));
+    // Live reads work again without user action: the explorer reloads globals from the new process.
+    await page.waitForFunction(()=>document.querySelector('#runtime-fields tbody tr td:last-child')?.textContent==='9');
+    // Losing that one and getting the same PID back resumes it.
+    await next.stopTelemetry();
+    await page.waitForFunction(()=>document.querySelector('#runtime-status').textContent==='Reconnecting…');
+    await next.close(); next=await syntheticInspector(process.pid+800000); next.state.room='SYNTHETIC_resumed';
+    await page.waitForFunction(()=>document.querySelector('#runtime-context').textContent.includes('SYNTHETIC_resumed'),null,{timeout:8000});
+    assert.match(await page.locator('#log').innerText(),new RegExp(`Reconnected read-only to process ${next.pid} after [0-9.]+ s\\.`));
+    // Disconnect while reconnecting stops the attempt.
+    await next.stopTelemetry();
+    await page.waitForFunction(()=>document.querySelector('#runtime-status').textContent==='Reconnecting…');
+    await page.getByRole('button',{name:'Disconnect',exact:true}).click();
+    assert.equal(await page.locator('#runtime-status').innerText(),'Disconnected');
+    await next.close(); next=await syntheticInspector(process.pid+800000);
+    await page.waitForTimeout(2500);
+    assert.equal(await page.locator('#runtime-status').innerText(),'Disconnected');
+  } finally { if(ui) await ui.close(); await first.close(); await bystander.close(); if(next) await next.close(); }
 });
 
 test('loaded-row cap also bounds a short final page and reports omitted rows honestly', {timeout:60000}, async()=>{
@@ -237,7 +275,7 @@ test('runtime panel connects through a SYNTHETIC local bridge and clears stale s
     assert.match(await page.locator('#runtime-details').innerText(),/SYNTHETIC_fixture_room/);
     assert.equal(await page.getByRole('button',{name:'Apply live',exact:true}).isDisabled(),true);
     await new Promise(resolve => server.close(resolve));
-    await page.waitForFunction(() => document.querySelector('#runtime-status').textContent === 'Disconnected');
+    await page.waitForFunction(() => document.querySelector('#runtime-status').textContent === 'Reconnecting…');
     assert.doesNotMatch(await page.locator('#runtime-details').innerText(),/SYNTHETIC_fixture_room/);
   } finally {
     if(app) await app.close();

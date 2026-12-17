@@ -5,6 +5,8 @@ function log(message, level = '') {
   const line = document.createElement('div');
   line.textContent = message;
   line.className = level;
+  line.dataset.time = String(Date.now()); // wall-clock ms, for test probes and the tooltip
+  line.title = new Date().toLocaleTimeString();
   $('#log').append(line);
   while ($('#log').children.length > 200) $('#log').firstChild.remove();
   $('#log').scrollTop = $('#log').scrollHeight;
@@ -253,9 +255,67 @@ window.addEventListener('beforeunload',event=>{ if(anyDirty()) { event.preventDe
 new ResizeObserver(()=>editor.resize()).observe($('#document-area'));
 api.initial().then(loadProject).catch(report);
 let connectedPid=null, polling=false, runtimeSession=0, connectionAttempt=0;
+// Automatic reconnection. A lost sample (process exit, stall, or a GameMaker game_change such as
+// DELTARUNE's chapter switch, which starts a new process and leaves the old one stalled until the
+// new one runs) does not end the session: the editor keeps retrying the same process and watches
+// for a bridge that was not present when the user connected. Exactly one such new bridge is
+// adopted; several are never guessed between. Discovery is not game identification, so this only
+// follows processes that appeared after the user's explicit connection.
+const RECONNECT_MS=180000;
+let knownPids=new Set(), reconnect=null;
+function attach(pid, sample, known) {
+  ++runtimeSession; reconnect=null;
+  runtimeExplorer.disconnect();
+  connectedPid=pid; knownPids=new Set([...known].filter(other=>other!==pid));
+  renderSnapshot(sample);
+  $('#connect').textContent='Disconnect';
+}
+function startReconnect(pid, error) {
+  ++runtimeSession;
+  connectedPid=null;
+  reconnect={lostPid:pid, since:performance.now(), reason:error.message || String(error)};
+  runtimeExplorer.disconnect(`Process ${pid} stopped responding; reconnecting`);
+  $('#connect').textContent='Disconnect';
+  $('#runtime-status').textContent='Reconnecting…';
+  $('.runtime').classList.remove('connected');
+  $('#runtime-details').replaceChildren(element('p',`Lost process ${pid} (${reconnect.reason}). Waiting for it to resume or for the game's next process (chapter change or restart)…`,'muted'));
+  log(`Runtime process ${pid} lost: ${reconnect.reason}. Reconnecting automatically…`,'error');
+}
+async function reconnectTick() {
+  const state=reconnect, session=runtimeSession;
+  const live=()=>reconnect===state && session===runtimeSession;
+  const elapsed=performance.now()-state.since;
+  if(elapsed>RECONNECT_MS) {
+    disconnect(`Process ${state.lostPid} was lost and no new runtime answered within ${RECONNECT_MS/1000} s. Connect manually.`);
+    log('Automatic reconnection gave up.','error'); return;
+  }
+  const adopt=(pid,sample,known)=>{
+    attach(pid,sample,known);
+    const took=(performance.now()-state.since)/1000;
+    log(`Reconnected read-only to process ${pid} after ${took.toFixed(1)} s${pid===state.lostPid ? '' : ` (was process ${state.lostPid})`}.`,'success');
+  };
+  // The lost process and the discovery are asked together: a lost process that never answers
+  // costs a full request deadline, which would otherwise delay every look for its successor.
+  const [resumed,runtimes]=await Promise.all([
+    api.snapshot(state.lostPid).catch(()=>null), // null: still lost
+    api.discover().catch(()=>[]),
+  ]);
+  if(!live()) return;
+  if(resumed) { adopt(state.lostPid,resumed,knownPids); return; }
+  const fresh=runtimes.map(runtime=>runtime.pid).filter(pid=>pid!==state.lostPid && !knownPids.has(pid));
+  if(fresh.length>1) {
+    $('#runtime-details').replaceChildren(element('p',`Lost process ${state.lostPid}. Several new runtimes appeared (${fresh.join(', ')}); choose one with Connect.`,'muted'));
+    return;
+  }
+  if(!fresh.length) return;
+  try {
+    const sample=await api.snapshot(fresh[0]); // fails while the new process is still starting
+    if(live()) adopt(fresh[0],sample,new Set([...knownPids,state.lostPid,...runtimes.map(runtime=>runtime.pid)]));
+  } catch { /* not ready yet */ }
+}
 function disconnect(reason='Disconnected') {
   ++runtimeSession; ++connectionAttempt;
-  connectedPid=null;
+  connectedPid=null; reconnect=null;
   runtimeExplorer.disconnect(reason);
   $('#connect').textContent='Connect';
   $('#runtime-status').textContent='Disconnected';
@@ -282,10 +342,8 @@ async function refreshRuntimes() {
         try {
           const sample=await api.snapshot(runtime.pid);
           if(attempt!==connectionAttempt || !$('#runtime-dialog').open) return;
-          ++runtimeSession;
-          runtimeExplorer.disconnect();
-          connectedPid=runtime.pid; renderSnapshot(sample);
-          $('#connect').textContent='Disconnect'; $('#runtime-dialog').close();
+          attach(runtime.pid,sample,runtimes.map(other=>other.pid));
+          $('#runtime-dialog').close();
           log(`Connected read-only to process ${runtime.pid}.`,'success');
         } catch(error) { if(attempt===connectionAttempt) report(error); }
       };
@@ -295,15 +353,18 @@ async function refreshRuntimes() {
   } catch(error) { list.replaceChildren(element('p',error.message,'muted')); report(error); }
 }
 $('#connect').onclick=()=>{
-  if(connectedPid!==null) { disconnect(); log('Runtime disconnected.'); return; }
+  if(connectedPid!==null || reconnect) { disconnect(); log('Runtime disconnected.'); return; }
   $('#runtime-dialog').showModal(); refreshRuntimes();
 };
 $('#runtime-dialog').addEventListener('close',()=>{ ++connectionAttempt; });
 $('#refresh-runtimes').onclick=refreshRuntimes;
 setInterval(async()=>{
-  if(connectedPid===null || polling) return;
-  polling=true; const pid=connectedPid, session=runtimeSession;
-  try { const sample=await api.snapshot(pid); if(session===runtimeSession && pid===connectedPid) renderSnapshot(sample); }
-  catch(error) { if(session===runtimeSession && pid===connectedPid) { disconnect('The runtime is unavailable. Reconnect after launching or switching games.'); report(error); } }
-  finally { polling=false; }
+  if(polling || (connectedPid===null && !reconnect)) return;
+  polling=true;
+  try {
+    if(reconnect) { await reconnectTick(); return; }
+    const pid=connectedPid, session=runtimeSession;
+    try { const sample=await api.snapshot(pid); if(session===runtimeSession && pid===connectedPid) renderSnapshot(sample); }
+    catch(error) { if(session===runtimeSession && pid===connectedPid) startReconnect(pid,error); }
+  } finally { polling=false; }
 },1000);
