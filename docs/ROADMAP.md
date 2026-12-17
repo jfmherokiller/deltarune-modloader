@@ -505,7 +505,8 @@ locations and code-entry evidence for each one.
     RunnerCompiler owned it): one `coreclr.dll`, all checks passed, a snippet compiled by one
     plugin was a cache hit for the other (`compiler/RUNTIME_COMPILER.md` "Runtime GML API").
     The editor's RuntimeBridge attaches with the "Apply live" work (task 16).
-47. **[feature] M: per-mod config and data folders, BepInEx-style.** The DialogueBacklog transcript
+47. ~~**[feature] M: per-mod config and data folders, BepInEx-style.**~~ **Done (2026-12-17):**
+    framework t_bd9dfca1, DialogueBacklog port t_33d3cfc6 (below). The DialogueBacklog transcript
     is written to the game's save folder, which under Proton is deep inside the Wine prefix; the owner
     found that the one real problem (2026-11-14). Generalise it so any mod gets local storage:
     - Layout, like BepInEx's central `BepInEx/config/` (so updating or deleting a mod's folder never
@@ -546,8 +547,18 @@ locations and code-entry evidence for each one.
     back `mods\data\StorageProbe\logs\probe.txt`, round-tripped `mods\config\StorageProbe.ini`,
     created a folder and got `""` for bad ids. This ran on DELTARUNE (VM, loose GML in the launcher
     data.win) and Dwarf Eats Mountain (YYC, runtime GML through RunnerCompiler); HelloPlugin's old
-    `config.ini` was moved on DEM. Still open: the DialogueBacklog port (t_33d3cfc6) and the
-    YYToolkit `AddBuiltinFunction` upstream step.
+    `config.ini` was moved on DEM. Still open: the YYToolkit `AddBuiltinFunction` upstream step.
+    ~~**DialogueBacklog port**~~ **done (2026-12-17, t_33d3cfc6):** transcripts in
+    `mods\data\DialogueBacklog\logs\dialogue_log_chN.txt` and the key setting in
+    `mods\config\DialogueBacklog.ini` (`scr_drbacklog_storage`). The old save-folder files are moved
+    once, when the new one is missing. The calls sit in a `try`, so an older loader, whose compiler
+    turns them into variable calls that throw, keeps using the save folder. Verified in Chapter 5
+    under Proton:
+    - with an old `ImportLooseMod.csx` (no built-in declarations), the mod fell back to the save
+      folder and logged normally;
+    - with ModHost 1.1 and the current compiler, the 165,536-byte Ch5 log and the INI moved
+      (prefix byte-identical) and new lines landed in the new file;
+    - after a relaunch, 500 lines reloaded from the new file.
 48. **[idea] M (optional, later): DialogueBacklog character portraits** next to speaker names.
 
 ## Loose files on other games (from `docs/loose_files_other_games.md`)

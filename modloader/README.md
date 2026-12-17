@@ -401,6 +401,11 @@ compiler prints a warning when `mods\aurie\ModHost.dll` is missing. Native plugi
 folders through `PluginInfo::configPath` / `dataDir` (`modhost/README.md`). The design and the
 runner details are in `docs/mod_storage.md`.
 
+A mod that should also run on an older loader can put the calls inside `try`/`catch` and treat a
+throw like `""`. An older compiler doesn't know these names and compiles them as variable calls,
+which throw at run time. `mods_examples/DialogueBacklog` (`scr_drbacklog_storage`) does this. It
+also moves the files it kept in the save folder over, once.
+
 ## Safety
 
 The proxy contains no game addresses. LooseMods has none either: at start-up it finds

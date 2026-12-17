@@ -22,7 +22,7 @@ T is the default. DELTARUNE reads T only in developer test objects that normal p
 (the Chapter 4 piano-recording tool, the title placeholder and similar), checked in chapters 1-5.
 F6 and F8 aren't used because Steam Remote Play takes both. If you bind T to a game control in the
 Config menu, the backlog leaves T to the game; pick another key then. The first launch writes
-`dialogue_backlog.ini` to the save folder (same place as the transcript below):
+`DELTARUNE\mods\config\DialogueBacklog.ini`:
 
 ```ini
 [keys]
@@ -34,10 +34,15 @@ at the next launch.
 
 ## Saved transcript
 
-The lines are also saved in a plain-text file per chapter, in the game's save folder:
+The lines are also saved in a plain-text file per chapter, next to the game, in
+`DELTARUNE\mods\data\DialogueBacklog\logs\dialogue_log_ch<N>.txt`.
 
-- Windows: `%LOCALAPPDATA%\DELTARUNE\dialogue_log_ch<N>.txt`
-- Linux/Proton: `<steam>/steamapps/compatdata/1671210/pfx/drive_c/users/steamuser/AppData/Local/DELTARUNE/`
+Older versions kept the transcripts and `dialogue_backlog.ini` in the game's save folder
+(`%LOCALAPPDATA%\DELTARUNE\`; under Proton that is
+`<steam>/steamapps/compatdata/1671210/pfx/drive_c/users/steamuser/AppData/Local/DELTARUNE/`).
+When a chapter starts and its new transcript doesn't exist yet, the old one is moved over, and the
+same goes for the settings file. With an older loader (no ModHost 1.1), the mod keeps using
+the save folder.
 
 ```
 # 11/06/2026 14:02:11
@@ -83,4 +88,7 @@ Everything is in `all_chapters\`:
 - Chapter 1's old two-option choicer (`obj_choicer_old`) isn't recorded.
 
 Install: copy `DialogueBacklog\` into `DELTARUNE\mods\`. It needs the loader plus `mods\tools\`
-(the UTMT CLI and `ImportLooseMod.csx`). Works alongside CheatMenu (F7) and SpriteInspector (F9).
+(the UTMT CLI and `ImportLooseMod.csx`), and `mods\aurie\ModHost.dll` for the `mods\data` and
+`mods\config` folders. Update `mods\tools\compiler\` together with ModHost: an older compiler doesn't
+know the storage functions, so the mod falls back to the save folder. Works alongside CheatMenu (F7)
+and SpriteInspector (F9).

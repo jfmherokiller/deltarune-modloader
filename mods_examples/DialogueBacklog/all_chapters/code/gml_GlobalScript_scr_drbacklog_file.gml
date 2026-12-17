@@ -1,12 +1,21 @@
-// DialogueBacklog: transcript file, one per chapter, in the game's save folder
-// (%LOCALAPPDATA%\DELTARUNE\dialogue_log_chN.txt). Readable text, one entry per line:
+// DialogueBacklog: transcript file, one per chapter, in mods\data\DialogueBacklog\logs\
+// (dialogue_log_chN.txt; scr_drbacklog_storage has the save-folder fallback). Readable text, one
+// entry per line:
 //   # <date>            session start          > text        a choice
 //   Speaker<TAB>text    a line ("" speaker = narration); line breaks inside text are written as \n
+// Returns "" while the chapter isn't known yet. The path (and the one-time move of an old
+// save-folder transcript) is settled on the first call once it is.
 function scr_drbacklog_file()
 {
     if (!variable_global_exists("chapter") || !is_real(global.chapter) || global.chapter < 1)
         return "";
-    return "dialogue_log_ch" + string(global.chapter) + ".txt";
+    if (variable_global_exists("drbacklog_file"))
+        return global.drbacklog_file;
+    scr_drbacklog_storage();
+    var _name = "dialogue_log_ch" + string(global.chapter) + ".txt";
+    var _new = (global.drbacklog_logdir != "") ? global.drbacklog_logdir + _name : "";
+    global.drbacklog_file = scr_drbacklog_migrate(_name, _new);
+    return global.drbacklog_file;
 }
 
 // Write the pending (newest) entry. Called before each new entry, when the backlog opens,

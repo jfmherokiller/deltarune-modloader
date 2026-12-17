@@ -6,11 +6,11 @@ depth = -99997;
 scr_drbacklog_init();
 global.drbacklog_open = 0;     // a fresh instance never starts inside an open backlog
 // hotkey: T by default (DELTARUNE only reads T in dev/debug objects; F6/F8 are Steam Remote Play keys).
-// Change it in the save folder's dialogue_backlog.ini, [keys] open=<Windows virtual-key code, decimal>
+// Change it in mods\config\DialogueBacklog.ini, [keys] open=<Windows virtual-key code, decimal>
 // (T 84, L 76, Tab 9, F9 120). It is ignored while bound to a game control (Config menu).
 if (!variable_global_exists("drbacklog_key"))
 {
-    ini_open("dialogue_backlog.ini");
+    ini_open(scr_drbacklog_ini());
     global.drbacklog_key = round(ini_read_real("keys", "open", ord("T")));
     ini_write_string("keys", "open", string(global.drbacklog_key));
     ini_close();
