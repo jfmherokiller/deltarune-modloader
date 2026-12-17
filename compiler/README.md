@@ -1,8 +1,8 @@
 # compiler/
 
 Our own GML compiler pipeline, built from UndertaleModLib + Underanalyzer
-(`external/UndertaleModTool` submodule, pinned to tag `0.9.2.0`, the same version as the UTMT CLI
-the loader used before).
+(`external/UndertaleModTool` submodule, pinned to `master` after 0.9.2.0 (commit `d73b2cbe`, 2026-11-23: room script entry fixes for
+2023.11+ data files); the UTMT CLI fallback stays on the 0.9.2.0 release).
 
 | Path | What |
 |---|---|

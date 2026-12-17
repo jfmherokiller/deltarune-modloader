@@ -43,13 +43,13 @@ jobs:
           clang-cl --version | head -1
           wine --version
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
       - name: Cache MSVC sysroot
         id: sysroot
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ env.MSVC_SYSROOT }}
           key: xwin-${{ env.XWIN_VERSION }}-msvc17-x86_64-v1

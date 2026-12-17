@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     Standalone loose-mod compiler: modloader/tools/ImportLooseMod.csx compiled as a program against
-    UndertaleModLib + Underanalyzer (external/UndertaleModTool submodule, pinned to 0.9.2.0) instead
+    UndertaleModLib + Underanalyzer (external/UndertaleModTool submodule, master after 0.9.2.0) instead
     of being run as a script by UndertaleModCli. Same input (DR_MOD_DIRS), same output (DR_OUT_PIPE),
     same command line as UndertaleModCli, so the loader can start either.
   -->

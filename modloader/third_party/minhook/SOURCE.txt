@@ -1,0 +1,3 @@
+MinHook vendored from https://github.com/TsudaKageyu/minhook
+commit 6c159f4e551edaff1bc00b4dd267fa53bfabca74 (2026-12-10, master after v1.3.4)
+Files: include/, src/ (hde32 for x86 builds, hde64 for x64), LICENSE.txt, AUTHORS.txt. Unmodified.

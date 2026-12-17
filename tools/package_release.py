@@ -64,7 +64,7 @@ log_scripts=0
 gml_timeout_ms=300000
 """
 utmt_note = """Optional. Loose .gml / sprite / sound mods are compiled by mods/tools/compiler/
-(LooseModCompiler, built from UndertaleModLib 0.9.2.0). UndertaleModTool CLI 0.9.2.0 here is only
+(LooseModCompiler, built from UndertaleModLib, master after 0.9.2.0). UndertaleModTool CLI 0.9.2.0 here is only
 needed for export_sprites.bat / .sh, or as the fallback compiler if mods/tools/compiler is removed:
 https://github.com/UnderminersTeam/UndertaleModTool/releases/tag/0.9.2.0  (UTMT_CLI_v0.9.2.0-Windows.zip)
 """

@@ -95,7 +95,7 @@ jobs:
           {
             echo "Automatic build of \`${GITHUB_SHA::7}\`. Extract into the DELTARUNE folder, next to \`DELTARUNE.exe\`."
             echo
-            echo "Loose \`.gml\`/sprite/sound mods are compiled by the bundled \`mods/tools/compiler/\` (UndertaleModLib 0.9.2.0, GPL-3.0; Underanalyzer, MPL-2.0); UTMT CLI is only needed for \`export_sprites\`."
+            echo "Loose \`.gml\`/sprite/sound mods are compiled by the bundled \`mods/tools/compiler/\` (UndertaleModLib from the pinned UndertaleModTool submodule, GPL-3.0; Underanalyzer, MPL-2.0); UTMT CLI is only needed for \`export_sprites\`."
             examples=$(python -c "import sys, zipfile; n = zipfile.ZipFile(sys.argv[1]).namelist(); print(', '.join(sorted({'\`mods/' + p.split('/')[1] + '\`' for p in n if p.startswith('mods/_') and p.count('/') > 1})))" "out/deltarune-modloader-${{ steps.version.outputs.tag }}.zip")
             echo "Example mods are included disabled ($examples); remove the \`_\` to enable."
             echo
