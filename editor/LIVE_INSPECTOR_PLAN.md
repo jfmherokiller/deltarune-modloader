@@ -11,8 +11,9 @@ verified live in DELTARUNE launcher and Chapter 3. **Tier B scalar writes are
 implemented** (ROADMAP 13): a separate `RunnerMutate-<pid>` endpoint, editor
 authorization per connection, expected-value checks, same-turn readback and
 conditional undo (protocol in `runtime/README.md`, "Scalar write pipe"). They pass the
-synthetic native, transport, interop and UI tests; live VM and YYC verification is
-tracked below. Nested expansion, watches and freezes remain plan, not shipped support.
+synthetic native, transport, interop and UI tests and are live-verified on both VM
+(DELTARUNE) and YYC (Dwarf Eats Mountain) below. Nested expansion, watches and freezes
+remain plan, not shipped support.
 
 ## Reference and interaction model
 
@@ -176,14 +177,14 @@ game is not a guaranteed rollback of persistent consequences.
   transport tests alone do not satisfy live-edit acceptance.
 - [ ] With liveAssets and liveCode both false, tiers A/B remain usable.
 
-**Next implementation milestone:** one explicit scalar edit with verified readback,
-mutation authorization, lifetime guards and conditional undo. Read-only browsing is
-implemented; Dwarf live acceptance and nested expansion remain open. Do not block this
-on full live asset replacement, GMEdit integration, or a room designer.
+**Next implementation milestone:** Tier C bounded array/struct inspection and verified element
+edits. Tier B is complete: explicit scalar edits have verified readback, mutation authorization,
+lifetime guards and conditional undo on VM and YYC. Do not block Tier C on full live asset
+replacement, GMEdit integration, or a room designer.
 
 ## Tier B verification
 
-Implemented (ROADMAP 13). What the scalar-write path decided, so verification checks the
+Completed (ROADMAP 13). What the scalar-write path decided, so verification checks the
 same thing:
 
 - **Types:** `real` (finite), `int32`, `int64` (exact decimal), `bool`, `string` (UTF-8,

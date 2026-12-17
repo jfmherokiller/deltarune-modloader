@@ -296,17 +296,23 @@ BepInEx sits on top of its runtime libraries.
 
 ## Runner Studio editor
 
-13. **[feature] M: Tier B scalar writes** (`LIVE_INSPECTOR_PLAN.md`). **Implemented
-    (2026-12-15), live verification pending.** A separate `RunnerMutate-<pid>` pipe and
-    relay channel; the editor needs **Enable writes** per connection. Writes check a session
-    nonce, room, target lifetime and the expected value, then read back on the runner thread.
-    Undo is conditional. Types are real, int32, int64, bool and string. Targets are globals,
-    instance variables, and movement/drawing builtins through `SetBuiltin`. Dynamic members
-    use `variable_global_set`/`variable_instance_set`. VM and YYC have separate
-    `ScalarBackend` classes. Synthetic tests pass. Live checks: t_30fbe37e (VM, DELTARUNE:
-    **live-verified 2026-12-15**, all types/targets/edge cases pass) and t_a7e203cc (YYC,
-    Dwarf). Results and the per-backend checklists are in `LIVE_INSPECTOR_PLAN.md`, "Tier B
-    verification"; the live scripts and fixture mod are in `editor/tests/live/`.
+13. ~~**[feature] M: Tier B scalar writes**~~ **Done (2026-12-15):** a separate
+   `RunnerMutate-<pid>` pipe and relay channel; the editor needs **Enable writes** per
+   connection. Writes check a session nonce, room, target lifetime and expected value, then
+   read back on the runner thread. Undo is conditional. Types are real, int32, int64, bool
+   and string. Targets are globals, instance variables, and movement/drawing builtins through
+   `SetBuiltin`; dynamic members use `variable_global_set`/`variable_instance_set`. VM and
+   YYC have separate `ScalarBackend` classes. Synthetic tests pass, and live checks passed on
+   VM (DELTARUNE; t_30fbe37e) and YYC (Dwarf Eats Mountain; t_a7e203cc). The per-backend
+   checklists, exact results and restoration notes are in
+   [`editor/LIVE_INSPECTOR_PLAN.md`](../editor/LIVE_INSPECTOR_PLAN.md#tier-b-verification);
+   the VM fixture and drivers are in `editor/tests/live/`. The only coverage gap is an int32
+   field on Dwarf Eats Mountain, which does not expose one; synthetic coverage remains in
+   place.
+
+   Follow-ups: task 64 covers a real combined Scripts + writes session; the Wine registry
+   identity and writes-enabled labels are tracked in task 65.
+
 14. ~~**[test] S: chapter-transition reconnection on DELTARUNE.**~~ **Done (2026-12-17,
     t_0613158a):** Runner Studio now follows the game across `game_change`. On a lost sample it
     shows *Reconnecting…*, keeps retrying the lost PID and adopts exactly one bridge that was not
@@ -321,10 +327,15 @@ BepInEx sits on top of its runtime libraries.
     serves it from wineserver. Every entry therefore carries wineserver's PID and start time.
     The client treats that identity as unknown and probes the bridge (`answers()` in
     `editor/lib/runtime.cjs`). A DLL-side fix would need the real Unix PID of the game process.
-15. **[feature] M: a script panel.** List compiled scripts and events with their runtime index
-    (from the registry), call counts from an opt-in counting hook, and on YYC the native address.
-    This is the editor's view of the hook layer. `gm::Observe("")` gives the VM call counts now;
-    on YYC the counts need opt-in per-script observers.
+15. ~~**[feature] M: a script panel.**~~ **Done (2026-12-17, t_e7413732):** Runner
+    Studio's **Scripts** tab presents the shared `GmScriptHooks` snapshot: compiled scripts and
+    events, runtime index/name, opt-in call count, and native address where supplied (YYC).
+    It refreshes with the runtime snapshot and supports filtering plus name/call sorting; it has
+    no VM/YYC-specific panel branch. Native and Electron synthetic tests cover the hook snapshot
+    and UI. The counter is bounded by GmScriptHooks' existing 64-detour pool, and no real game
+    session was available for this panel after it landed; task 64 is the live combined-session
+    follow-up.
+
 16. **[feature] L: live code.** Once task 4 works, "Run GML" and "replace script" behind their own
     capability, VM and YYC tested separately.
     This is the editor's **Apply live** button (disabled today). Cards, all parked: t_fbc59e3f
@@ -670,6 +681,16 @@ Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df76
 63. **[test] M: GMS2 2.0-2.2 (x86/x64) and 2.3-2022.6 runners.** No local game exists for either
     family (`runner_scan.py --sweep`). When one is available, run the sweep and `RE/14`-style
     anchor checks, then add its offset table to `runner_family.hpp`. No card yet.
+
+64. **[test] S: one real Runner Studio combined session.** On either a VM or YYC game, connect to
+    the post-task-15 bridge, enable Tier B writes, make and read back one disposable scalar edit,
+    then open **Scripts** in that same connection and verify a live call-count row (and its native
+    address on YYC). Restore the game install and fixture afterwards. Record the runner, game and
+    observed row in `editor/LIVE_INSPECTOR_PLAN.md`.
+65. **[bug] S: Wine Runner Studio registry identity and write-mode labels.** The registry uses
+    wineserver's Unix PID/start time, so exited games and different prefixes can collide; obtain
+    the actual game-process identity or preserve a collision-proof scoped registry entry. While
+    writes are enabled, ensure every Runtime Explorer label consistently says so.
 
 ## What goes upstream (proposed policy)
 
