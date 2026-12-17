@@ -95,7 +95,11 @@ static void Members(YYTKInterface* y, CInstance* instance, InspectResponse& r, B
     // instance (no callbacks) and an early stop; anything else is a real error. A
     // pre-fix YYToolkit returns OBJECT_NOT_FOUND after a full traversal, which is the
     // same status as a failed member lookup, so it is rejected rather than guessed at.
-    if (!AurieSuccess(status)) Fail(r,stopped ? "Member enumeration failed" : "Member enumeration unavailable or incomplete");
+    // The feature query (YYToolkit 5.1, ROADMAP 25) tells the two apart for the user.
+    if (AurieSuccess(status)) return;
+    if (!YYTKHasFeature(y,YYTK_FEATURE_ENUM_MEMBERS_SUCCESS_STATUS))
+        Fail(r,"YYToolkit too old: member listing needs the fork's YYToolkit 5.1 or later");
+    else Fail(r,stopped ? "Member enumeration failed" : "Member enumeration unavailable or incomplete");
 }
 CInstance* ResolveRunnerInstance(YYTKInterface* y, int32_t id) {
     CInstance* instance = nullptr;

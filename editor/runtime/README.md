@@ -185,7 +185,9 @@ budget exhaustion before any progress is an explicit error, not an empty-more lo
   instance (no callbacks) and an early stop, so an empty instance is an empty page;
   any other status is reported as an error. A pre-fix YYToolkit returns
   `OBJECT_NOT_FOUND` after a full traversal, which is the same status as a failed
-  member lookup, so the sampler rejects it instead of guessing.
+  member lookup, so the sampler rejects it instead of guessing. When the status is not
+  `AURIE_SUCCESS` and `YYTKHasFeature(ENUM_MEMBERS_SUCCESS_STATUS)` is false (any build
+  older than YYToolkit 5.1), the error says "YYToolkit too old" instead.
 * Instances use `instance_number(-3)` and `instance_find(-3,index)` (`all`), then
   re-resolve each ID through `GetInstanceObject`, verify its builtin `id`, and obtain
   its object name through `GetBuiltin("object_index")` plus `object_get_name`.

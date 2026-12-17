@@ -19,8 +19,12 @@
 #define YYTK_MAJOR 5
 #endif // YYTK_MAJOR
 
+// Minor history (fork `deltarune` branch; YYTK_MAJOR 5, ABI-compatible appends only):
+//  5.0 - upstream interface (the fork's 5.0 builds also appended ExecuteCodeObject/IsYYCRunner).
+//  5.1 - YYTKInterface::HasFeature appended (see YYTK_Shared_Features.hpp); features 1-3:
+//        ExecuteCodeObject/IsYYCRunner, safe callback dispatch, EnumInstanceMembers status.
 #ifndef YYTK_MINOR
-#define YYTK_MINOR 0
+#define YYTK_MINOR 1
 #endif // YYTK_MINOR
 
 #ifndef YYTK_PATCH

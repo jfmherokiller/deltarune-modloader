@@ -335,6 +335,11 @@ namespace gmlo
 	// "mov rax,[rax+disp]; jmp rax"; disp is the slot's byte offset in the vtable.
 	inline bool HasExecuteCodeObject(YYTK::YYTKInterface* yytk)
 	{
+		// YYToolkit 5.1+ answers directly (feature query, fork ROADMAP 25). Older builds report
+		// every feature absent, but fork 5.0 builds from 85ce5b9 on still have the slot, so
+		// fall back to probing the vtable.
+		if (YYTK::YYTKHasFeature(yytk, YYTK::YYTK_FEATURE_EXECUTE_CODE_OBJECT))
+			return true;
 		auto member = &YYTK::YYTKInterface::ExecuteCodeObject;
 		const uint8_t* thunk = nullptr;
 		memcpy(&thunk, &member, sizeof(thunk));

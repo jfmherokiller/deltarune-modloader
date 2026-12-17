@@ -274,8 +274,8 @@ BepInEx sits on top of its runtime libraries.
    open, as tasks 49–55: the audio-group bug and `AudioLength` (49), skipping `code\` on YYC with
    a runner line in the log (50), and a sprite mod on DEM through LooseMods (51).
 6. **[feature] S: version and feature checks.** Plugins built against new YYToolkit methods must
-   not call them on an older YYToolkit. Bump `YYTK_MINOR` in the fork (and suggest it upstream),
-   and gate in `yyc_interop`.
+   not call them on an older YYToolkit. The fork part is done (task 25: 5.1 + `YYTKHasFeature`;
+   suggest it upstream with #91). Still open: gate in `yyc_interop`.
 
 ## Loader / this repo
 
@@ -360,8 +360,17 @@ BepInEx sits on top of its runtime libraries.
 24. **[feature] M: public script lookup/hook API** (`script_hooks.hpp` is the reference) and a public
     built-in-by-index enumeration. `YYCRuntimeDump` currently scans `.rdata` strings because there
     is no index API; YYToolkit already has `YkExtractFunctionEntry` internally.
-25. **[feature] S: `YYTK_MINOR` bump plus a feature query**, so plugins can detect new methods
-    (framework task 6).
+25. ~~**[feature] S: `YYTK_MINOR` bump plus a feature query**, so plugins can detect new methods
+    (framework task 6).~~ Done (2026-12-17, fork `deltarune` bceec18): YYToolkit reports 5.1.
+    `YYTKInterface::HasFeature(YYTKFeature)` is appended after `IsYYCRunner`; no member moved.
+    IDs (append-only, `Shared/YYTK_Shared_Features.hpp`): `EXECUTE_CODE_OBJECT` (1),
+    `SAFE_CALLBACK_DISPATCH` (2, task 21), `ENUM_MEMBERS_SUCCESS_STATUS` (3, task 22); 0 and
+    unknown IDs are false. Plugins call `YYTK::YYTKHasFeature(yytk, id)`, which checks
+    `QueryVersion` >= 5.1 first and never calls the missing slot on older builds. The DLL's answer
+    is `YkIsFeatureSupported` (`MI_Features.hpp`), tested by `YYToolkit/tests/feature_query_test.cpp`
+    in `tools/ci_linux.sh plugin-tests` (ASan/UBSan and clang-cl + wine). Callers: the live
+    inspector reports "YYToolkit too old" for a pre-5.1 enumeration status; `gmlo::HasExecuteCodeObject`
+    asks the query first and keeps the vtable probe for fork 5.0 builds. Not checked in a game.
 
 26. **[bug] S: `screen_save` ends DELTARUNE under Proton.** `screen_save`, called through
     `CallBuiltin` from an `EVENT_OBJECT_CALL` callback, writes the PNG and then the DELTARUNE
@@ -619,7 +628,7 @@ How:
 |---|---|---|
 | Callback dispatch race (task 21, fixed on the fork: d83ab0e) | upstream PR, once the open ones get a response | bug in YYToolkit itself |
 | `EnumInstanceMembers` status (task 22, fixed on the fork: 25d65ea) | upstream issue first | behaviour change; maintainer's call |
-| `YYTK_MINOR` bump + feature query (task 25) | upstream PR together with #91 | only matters once new methods exist |
+| `YYTK_MINOR` bump + feature query (task 25, done on the fork: bceec18) | upstream PR together with #91 | only matters once new methods exist |
 | Script lookup/hook API (task 24) | upstream issue with `script_hooks.hpp` as the reference; PR only if wanted | large, opinionated API |
 | Aurie #23 fix | upstream PR if the maintainer picks an approach | design choice in Aurie |
 | ModHost, RunnerEditor, loader, interop headers, DELTARUNE parts | this repo | framework layer on top of YYToolkit, like BepInEx |

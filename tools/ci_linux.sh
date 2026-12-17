@@ -44,6 +44,10 @@ plugin_tests() {
     ENTEST=external/YYToolkit/YYToolkit/tests/enum_members_test.cpp
     "${CXX:-c++}" -std=c++20 -Wall -Wextra -O1 -g -fsanitize=address,undefined "$ENTEST" -o out/ci/enum-members-asan
     out/ci/enum-members-asan
+    # Feature query and YYTKHasFeature version gate (ROADMAP 25).
+    FQTEST=external/YYToolkit/YYToolkit/tests/feature_query_test.cpp
+    "${CXX:-c++}" -std=c++20 -Wall -Wextra -O1 -g -fsanitize=address,undefined "$FQTEST" -o out/ci/feature-query-asan
+    out/ci/feature-query-asan
     endstep
 
     step "plugin DLL load tests under wine"
@@ -57,6 +61,9 @@ plugin_tests() {
     clang-cl "${CLCOMMON[@]}" /std:c++latest /EHsc /O1 /MD /W3 /Foout/ci/ "$ENTEST" \
         /Fe:out/ci/enum_members_test.exe /link "${LINKCOMMON[@]}"
     "$WINE" out/ci/enum_members_test.exe
+    clang-cl "${CLCOMMON[@]}" /std:c++latest /EHsc /O1 /MD /W3 /Foout/ci/ "$FQTEST" \
+        /Fe:out/ci/feature_query_test.exe /link "${LINKCOMMON[@]}"
+    "$WINE" out/ci/feature_query_test.exe
     smoke() { "$WINE" out/ci/dll_smoke.exe "$@"; }
     # No mods\ folder next to dll_smoke.exe, so the proxy's DllMain stays inert.
     smoke modloader/build/version.dll GetFileVersionInfoW GetFileVersionInfoSizeW VerQueryValueW --version-proxy

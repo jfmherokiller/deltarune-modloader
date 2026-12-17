@@ -16,6 +16,10 @@ struct Fake : YYTKInterface {
     int reads = 0, callbacks = 0, count = 1;
     bool dead = false, slow = false, failEnum = false, fault = false, legacyEnd = false;
     int failLookupAt = -1;
+    short minor = 1;            // QueryVersion minor; 0 models a pre-5.1 (no HasFeature) build
+    int featureCalls = 0;
+    void QueryVersion(short& ma,short& mi,short& pa) override { ma=5; mi=minor; pa=0; }
+    bool HasFeature(YYTKFeature feature) override { ++featureCalls; CHECK(minor>=1); return YYTKInterface::HasFeature(feature); }
     AurieStatus GetGlobalInstance(CInstance** p) override { *p=&global; return AURIE_SUCCESS; }
     AurieStatus GetInstanceObject(int32_t id,CInstance*& p) override {
         p = !dead && id == live.id ? &live : nullptr; return p ? AURIE_SUCCESS : AURIE_OBJECT_NOT_FOUND;
@@ -70,19 +74,22 @@ int main() {
     CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
     CHECK(r.error.empty() && r.items.empty() && !r.hasMore);
     // A pre-fix YYToolkit's OBJECT_NOT_FOUND end status is indistinguishable from a
-    // failed lookup, so it is rejected (empty or not).
-    f.legacyEnd=true;
+    // failed lookup, so it is rejected (empty or not). Such a build reports 5.0, so the
+    // feature query names the cause.
+    f.legacyEnd=true; f.minor=0;
     CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
-    CHECK(!r.error.empty() && r.items.empty() && !r.hasMore);
+    CHECK(r.error.find("YYToolkit too old")==0 && r.items.empty() && !r.hasMore);
+    CHECK(f.featureCalls==0);   // HasFeature does not exist before 5.1: never called
     f.members.push_back({"exact",exact});
     CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
-    CHECK(!r.error.empty() && r.items.empty() && !r.hasMore); f.legacyEnd=false;
+    CHECK(r.error.find("YYToolkit too old")==0 && r.items.empty() && !r.hasMore); f.legacyEnd=false; f.minor=1;
     f.members.clear();
     for(int i=0;i<100;++i) f.members.push_back({"member"+std::to_string(i),RValue(i)});
     // A lookup failure part-way through is an error, not a short complete page.
     f.failLookupAt=10;
     CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
-    CHECK(!r.error.empty() && r.items.empty() && !r.hasMore); f.failLookupAt=-1;
+    CHECK(!r.error.empty() && r.error.find("too old")==std::string::npos && r.items.empty() && !r.hasMore);
+    CHECK(f.featureCalls==1); f.failLookupAt=-1;
     CHECK(SampleInspector(&f,{InspectKind::Globals,-1,0},r));
     CHECK(r.error.empty() && r.items.size()==64 && r.hasMore);
     CHECK(SampleInspector(&f,{InspectKind::Globals,-1,64},r));

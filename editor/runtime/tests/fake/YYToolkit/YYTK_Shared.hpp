@@ -27,9 +27,16 @@ struct RValue {
     const char* ToCString() const { return static_cast<const char*>(m_Pointer); }
     static const char* Intern(std::string_view text) { static std::vector<std::string*> pool; pool.push_back(new std::string(text)); return pool.back()->c_str(); }
 };
+}
+// The real feature IDs, YYTKHasFeature helper and the fork DLL's support table (dependency-free).
+#include "../../../../../external/YYToolkit/YYToolkit/source/YYTK/Module Interface/MI_Features.hpp"
+namespace YYTK {
 struct YYTKInterface {
 public:
     virtual ~YYTKInterface() = default;
+    // SYNTHETIC version/feature seams; default to the pinned fork (5.1, ROADMAP 21/22 fixes).
+    virtual void QueryVersion(short& major, short& minor, short& patch) { major = 5; minor = 1; patch = 0; }
+    virtual bool HasFeature(YYTKFeature feature) { return YkIsFeatureSupported(feature); }
     virtual Aurie::AurieStatus GetGlobalInstance(CInstance**) = 0;
     virtual Aurie::AurieStatus GetInstanceObject(int32_t,CInstance*&) = 0;
     virtual Aurie::AurieStatus GetBuiltin(const char*,CInstance*,int,RValue&) = 0;

@@ -4,6 +4,7 @@
 
 #include "YYTK_Shared_Base.hpp"
 #include "YYTK_Shared_Types.hpp"
+#include "YYTK_Shared_Features.hpp"
 #include <FunctionWrapper/FunctionWrapper.hpp>
 #include <d3d11.h>
 
@@ -123,6 +124,7 @@ namespace YYTK
 		 * \param MemberName The name of the member variable to access.
 		 * \param Member A buffer into which an engine-managed pointer to the variable is written.
 		 * \return AURIE_SUCCESS on success. AURIE_OBJECT_NOT_FOUND if the variable does not exist. AURIE_INVALID_PARAMETER if Instance is invalid.
+		 *         AURIE_ACCESS_DENIED if MemberName is a built-in variable (x, y, sprite_index...); read those with GetBuiltin.
 		 */
 		virtual Aurie::AurieStatus GetInstanceMember(
 			IN RValue Instance,
@@ -369,6 +371,46 @@ namespace YYTK
 			IN std::string_view MethodName,
 			OUT int32_t& Count
 		) = 0;
+
+		/**
+		 * \brief Runs a code object through the runner's own Code_Execute.
+		 * EVENT_OBJECT_CALL callbacks are not dispatched for this call.
+		 * \param SelfInstance The instance the code runs as.
+		 * \param OtherInstance The "other" instance.
+		 * \param CodeObject The CCode to run. On YYC runners a CCode without a compiled
+		 * function but with a VMBuffer runs on the runner's bytecode VM.
+		 * \param Result Receives the code's return value.
+		 * \param ArgumentCount Number of arguments the code reads from the argument stack.
+		 * \return AURIE_SUCCESS if Code_Execute returned true, AURIE_EXTERNAL_ERROR if it
+		 * returned false, AURIE_MODULE_INTERNAL_ERROR if Code_Execute was not found.
+		 */
+		virtual Aurie::AurieStatus ExecuteCodeObject(
+			IN CInstance* SelfInstance,
+			IN CInstance* OtherInstance,
+			IN CCode* CodeObject,
+			OUT RValue& Result,
+			IN int ArgumentCount
+		) = 0;
+
+		/**
+		 * \brief Reports whether the game runs YYC-compiled native code rather than VM bytecode.
+		 * Determined during initialization from the code_is_compiled() built-in.
+		 */
+		virtual bool IsYYCRunner() = 0;
+
+		/**
+		 * \brief Reports whether this YYToolkit build implements a feature (since 5.1).
+		 * Only present when QueryVersion reports 5.1 or later; calling it on an older build
+		 * crashes. Call YYTKHasFeature(Interface, Feature) instead, which checks the version.
+		 * \param Feature A YYTKFeature ID (YYTK_Shared_Features.hpp). IDs this build does not
+		 * know, and YYTK_FEATURE_NONE, return false.
+		 * \return true if the feature is implemented.
+		 */
+		virtual bool HasFeature(
+			IN YYTKFeature Feature
+		) = 0;
+
+		// New methods go below this line only; never reorder or remove the ones above.
 	};
 
 	struct YYTKPrivateInterface : public Aurie::AurieInterfaceBase

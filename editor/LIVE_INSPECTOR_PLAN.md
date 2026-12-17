@@ -80,7 +80,8 @@ remain read-only/unsupported unless a specific adapter safely exposes them.
 - `EnumInstanceMembers` returns `AURIE_SUCCESS` for a full traversal, an empty
   instance and an early stop on the pinned fork (YYToolkit ROADMAP 22); any other
   status is an error. Pre-fix builds returned `AURIE_OBJECT_NOT_FOUND` after a full
-  traversal, the same status as a failed lookup, so the sampler rejects it.
+  traversal, the same status as a failed lookup, so the sampler rejects it; on a build older
+  than 5.1 (no `ENUM_MEMBERS_SUCCESS_STATUS` feature, ROADMAP 25) it reports "YYToolkit too old".
 
 ## Implementation boundaries
 
