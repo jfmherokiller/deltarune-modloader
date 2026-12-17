@@ -78,16 +78,36 @@ What transplant would actually involve:
 - Decompile UNDERTALE's objects/rooms/scripts (offline, via UndertaleModLib) and recompile that
   GML source through DELTARUNE's own LooseModCompiler/runtime pipeline — not execute UNDERTALE's
   own compiled bytecode.
-- Fix every GMS-1.4-vs-2022+ incompatibility along the way. Some of this is already covered:
-  DELTARUNE's own global scripts (`RE/code/chapter3/gml_GlobalScript___background_*`,
-  `___view_*`, `d3d_set_fog`, …) are already compatibility shims for the exact legacy
-  `background_*`/`view_*`/`d3d_*` built-ins UNDERTALE's code calls — confirmed present in Chapter
-  3's own decompile, so these specific calls likely compile unchanged. Not yet checked or shimmed:
-  room/view index and texture-page differences, the text/typewriter system (UNDERTALE's
-  `OBJ_WRITER` vs DELTARUNE's `obj_writer`, different APIs), audio group handling, and
-  `argument`/array semantics where UNDERTALE relies on its 2D copy-on-write array behavior that
-  DELTARUNE's 1D arrays do not reproduce exactly (`RE/14_undertale_structures.md` §9,
-  `docs/runner_families.md` "RValue"/arrays row).
+- Fix every GMS-1.4-vs-2022+ incompatibility along the way. **This section was re-checked against
+  a real dump of the user's own `data.win`** (6,272 code entries, 63,977 strings; confirmed
+  bytecode 16, GMS1.4, not YYC — matches `RE/13` exactly), not just the structural docs:
+  - `background_*` and `view_*` legacy built-ins are genuinely used (19 and 170 code entries
+    respectively) and DELTARUNE's own compatibility shims
+    (`RE/code/chapter3/gml_GlobalScript___background_*`, `___view_*`) likely cover these calls
+    unchanged, as expected.
+  - **Correction:** `d3d_*` was wrongly listed here as an example of a legacy call UNDERTALE makes
+    that DELTARUNE already shims (`d3d_set_fog`). A full-text search of all 6,272 real code
+    entries and the full string table found **zero** `d3d_*` calls anywhere in UNDERTALE's code.
+    UNDERTALE does not use the `d3d_*` API at all; this is a non-issue, not something needing a
+    shim.
+  - The text/typewriter system concern is confirmed real and concrete: UNDERTALE's main writer
+    object is literally named `OBJ_WRITER` (verified: `gml_Object_OBJ_WRITER_Create_0.gml` exists
+    and calls `script_execute(SCR_TEXT, global.msc)`), not `obj_base_writer` or any
+    DELTARUNE-style name — confirming the naming/API mismatch with DELTARUNE's `obj_writer` is
+    real and needs a shim or a rewrite, not just a rename.
+  - The array-semantics concern is confirmed real with concrete evidence, not just structural
+    theory: UNDERTALE's code does use comma-indexed 2D array syntax (e.g.
+    `gml_Object_obj_snowfloor_Create_0.gml`: `snowx[xx, yy]`, `snowy[xx, yy]`, `dodraw[xx, yy]`),
+    which relies on GMS1.4's 32-bit 2D copy-on-write array behavior that DELTARUNE's 1D arrays do
+    not reproduce exactly.
+  - **Correction/simplification:** "audio group handling" is moot, not an open risk. UNDERTALE's
+    code contains zero `audio_group*` calls anywhere; its audio API usage is limited to the
+    simple, long-standing `audio_play_sound`/`audio_stop_sound`/`audio_sound_gain`/
+    `audio_sound_pitch`/`audio_is_playing` family, which has no GMS1.4-specific semantics to
+    reconcile.
+  - Still not checked against real GML text (ran out of scope for this pass): room/view index and
+    texture-page differences, and `argument`/array semantics beyond the one confirmed 2D-array
+    example above.
 - Scale: UNDERTALE has on the order of a thousand objects and hundreds of rooms, plus its own
   overworld and battle engines. Checking and porting all of it is a large effort (likely low
   months of solo work), not a weekend project, even with the compiler tooling in hand.
@@ -188,16 +208,19 @@ covers steps 2–3 mechanically; nothing new needs to be built there.
 
 ## What this research skipped, and why
 
-- **No UNDERTALE data.win dump was made or found.** The card's prior comment states a dump already
-  existed at a local scratch cache path; that path did not exist in the environment this research
-  ran in, and the `utmtcli` wrapper script present on this machine pointed at a CLI binary that is
-  not installed here. This research instead relied on the project's existing static-analysis docs
-  (`RE/13_undertale_runner.md`, `RE/14_undertale_structures.md`, both already thorough and
-  evidence-backed) and a plain directory listing of the UNDERTALE install (confirmed present:
-  `data.win`, the exe, loose `.ogg` files) rather than redoing the dump. Whoever picks this up with
-  a working `utmtcli` should redo the dump and spot-check the GML-incompatibility list in §2a
-  against real decompiled UNDERTALE scripts — this doc's list of likely incompatibilities is derived
-  from the structural docs, not from reading UNDERTALE's actual GML text.
+- **UNDERTALE's `data.win` has since been dumped and spot-checked (update).** The original pass of
+  this research found no working `utmtcli` in its environment and relied only on the project's
+  static-analysis docs. That gap has been closed: `external/UndertaleModTool/UndertaleModCli` was
+  built from source already vendored in this repo (`dotnet build`, no network dependency beyond
+  the local NuGet cache) and run read-only against the user's own install's `data.win`
+  (`<steam>/steamapps/common/Undertale/data.win`; confirmed bytecode 16/GMS1.4/not-YYC, matching
+  `RE/13` exactly), dumping all 6,272 code entries and the full string table to a local scratch
+  cache (never committed, never inside this repo). §2a above now cites specific, grep-verified
+  evidence from that dump instead of only structural theory, including one concrete correction
+  (the `d3d_*` claim was wrong — UNDERTALE uses none) and one simplification (audio groups are a
+  non-issue — UNDERTALE uses none). Full UNDERTALE GML text is still not read exhaustively; only
+  the specific built-ins/patterns named in §2a were checked. A thorough pass would grep the dump
+  for every other legacy built-in family before treating §2a's list as complete.
 - **No live testing of either game.** Not needed to answer the card's questions — everything above
   is answerable from static analysis of DELTARUNE's own decompiled Chapter 3 code (already on
   disk) and the project's existing RE documentation. If the small PoC in §5 is actually built,
@@ -211,9 +234,9 @@ covers steps 2–3 mechanically; nothing new needs to be built there.
 
 - If the small PoC (§5) sounds fun: scope it as its own card, explicitly bounded to "one room, one
   sprite, no battle, no GML port" so it cannot scope-creep into §2a's full-transplant effort.
-- If someone later has a working `utmtcli`/dump environment: redo the data.win dump and use it to
-  turn §2a's "not yet checked" built-in/array gaps into a concrete, evidence-backed list (the same
-  rigor `RE/13`/`RE/14` already applied to the runner internals, applied to the actual GML text this
-  time).
+- The data.win dump now exists (built `UndertaleModCli` from the vendored source and ran it
+  locally; see the update note above). If the small PoC is pursued: finish checking §2a's
+  remaining "not yet checked" items (room/view index, texture pages, full `argument`/array
+  semantics beyond the one confirmed 2D-array example) against that dump before relying on them.
 - Do not open a card for a full UNDERTALE port; this research's recommendation is that it is not
   worth the effort relative to the small homage PoC.
