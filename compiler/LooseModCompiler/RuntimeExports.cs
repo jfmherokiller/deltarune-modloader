@@ -1,10 +1,13 @@
 // In-process entry points for native hosts (hostfxr + hdt_get_function_pointer), used by the
-// RunnerCompiler YYToolkit plugin. Same assembly as the CLI, so one shipped .NET runtime serves both.
-// SPIKE: compiles against a data.win loaded in-process (UndertaleModLib). The long-term design builds
-// Underanalyzer's IGameContext from the live runner instead; see compiler/RUNTIME_COMPILER.md.
+// GmlRuntime (modloader/gml_runtime) and RunnerCompiler YYToolkit plugins. Same assembly as the CLI,
+// so one shipped .NET runtime serves both.
+// Two compile contexts: CompileObject compiles against a data.win loaded in-process (UndertaleModLib);
+// SetLiveContext + CompileLive take every name from the running game through a native lookup
+// callback and only the code generation profile from the data.win (cached; LiveContext.cs, ROADMAP 44).
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using GmlObjectCompiler;
 
 namespace LooseModCompiler;
 
@@ -59,6 +62,95 @@ public static unsafe class RuntimeExports
                 if (source.Length == 0) return Reply(objectContextYyc ? "context YYC" : "context VM", output, capacity);
                 var obj = GmlObjectCompiler.ObjectCompiler.Compile(objectContext, name, source);
                 return Reply(obj.ToText(), output, capacity);
+            }
+        }
+        catch (Exception e)
+        {
+            return -Reply(e.Message, output, capacity) - 1;
+        }
+    }
+
+    // ---- live compile context (ROADMAP 44) ----------------------------------------------------
+
+    /// <summary>
+    /// Runner name lookups through the host's callback <c>int lookup(int kind, const char* name, int* out)</c>:
+    /// kind 0 = built-in function (returns 1/0), 1 = script by script-table name (out[0] = index),
+    /// 2 = non-script asset (out[0] = index, out[1] = asset_get_type value). A negative return means
+    /// the host cannot answer now (asset lookups off the game thread); the compile fails with that.
+    /// </summary>
+    sealed class NativeRunnerNames : IRunnerNames
+    {
+        readonly delegate* unmanaged<int, byte*, int*, int> _lookup;
+        public NativeRunnerNames(delegate* unmanaged<int, byte*, int*, int> lookup) => _lookup = lookup;
+
+        int Ask(int kind, string name, int* result)
+        {
+            int n = Encoding.UTF8.GetByteCount(name);
+            byte* buf = stackalloc byte[n + 1];
+            Encoding.UTF8.GetBytes(name, new Span<byte>(buf, n));
+            buf[n] = 0;
+            int r = _lookup(kind, buf, result);
+            if (r < 0)
+                throw new InvalidOperationException(kind == 2
+                    ? $"cannot look up \"{name}\" here: asset names resolve on the game thread only (compile from a YYTK callback)"
+                    : $"runner lookup of \"{name}\" failed ({r})");
+            return r;
+        }
+
+        public bool IsBuiltinFunction(string name) { int* o = stackalloc int[2]; return Ask(0, name, o) > 0; }
+        public bool TryGetScript(string name, out int index) { int* o = stackalloc int[2]; o[0] = -1; bool ok = Ask(1, name, o) > 0; index = o[0]; return ok; }
+        public bool TryGetAsset(string name, out int index, out int type)
+        {
+            int* o = stackalloc int[2]; o[0] = -1; o[1] = -1;
+            bool ok = Ask(2, name, o) > 0;
+            index = o[0]; type = o[1];
+            return ok;
+        }
+    }
+
+    static LiveContext liveContext;
+
+    /// <summary>
+    /// Sets up the live compile context: names from <paramref name="lookup"/> (see NativeRunnerNames),
+    /// the code generation profile from <paramref name="cachePath"/> or, when that is missing or was
+    /// made from another data.win, from <paramref name="dataPath"/> (then cached). Call again to
+    /// replace it. Returns the description length, or -(error length) - 1.
+    /// </summary>
+    [UnmanagedCallersOnly]
+    public static int SetLiveContext(byte* dataPath, byte* cachePath, delegate* unmanaged<int, byte*, int*, int> lookup, byte* output, int capacity)
+    {
+        try
+        {
+            if (lookup == null) throw new ArgumentNullException(nameof(lookup));
+            var clock = Stopwatch.StartNew();
+            lock (compileLock)
+            {
+                var profile = CodegenProfile.Load(Utf8(dataPath), Utf8(cachePath), out string how);
+                liveContext = LiveContext.Create(profile, new NativeRunnerNames(lookup));
+                return Reply($"context live {(profile.Yyc ? "YYC" : "VM")}, GMS {profile.Version}, bytecode {profile.Bytecode}, profile {how} in {clock.ElapsedMilliseconds} ms",
+                    output, capacity);
+            }
+        }
+        catch (Exception e)
+        {
+            return -Reply(e.Message, output, capacity) - 1;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="CompileObject"/> against the live context (<see cref="SetLiveContext"/>). Runs the
+    /// host's lookup callback on the calling thread. Returns the .gmlo text length, or -(error length) - 1.
+    /// </summary>
+    [UnmanagedCallersOnly]
+    public static int CompileLive(byte* codeName, byte* gml, byte* output, int capacity)
+    {
+        try
+        {
+            var name = Utf8(codeName); var source = Utf8(gml) ?? "";
+            lock (compileLock)
+            {
+                if (liveContext == null) throw new InvalidOperationException("no live compile context (SetLiveContext)");
+                return Reply(liveContext.Compile(name, source).ToText(), output, capacity);
             }
         }
         catch (Exception e)

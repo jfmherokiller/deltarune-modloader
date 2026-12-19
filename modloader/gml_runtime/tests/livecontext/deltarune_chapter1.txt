@@ -1,0 +1,15 @@
+# DELTARUNE chapter 1 with the CheatMenu loose mod (scr_drcheat_*, obj_drcheat, spr_drcheat_icon,
+# snd_drcheat_open exist only in the patched data.win) and ModHost (modloader_* built-ins).
+mod script call|var a = scr_drcheat_nospare();\nreturn string(array_length(a)) + "/" + string(a[0]);|4/3
+mod script data|var f = scr_drcheat_flagnames();\nreturn f[6][0];|text_skip_disabled
+mod script as value|var g = scr_drcheat_nospare;\nreturn string(array_length(g()));|4
+mod object|return object_get_name(obj_drcheat) + "/" + ((obj_drcheat == asset_get_index("obj_drcheat")) ? "same" : "diff");|obj_drcheat/same
+mod sprite|return sprite_get_name(spr_drcheat_icon) + "/" + ((spr_drcheat_icon == asset_get_index("spr_drcheat_icon")) ? "same" : "diff");|spr_drcheat_icon/same
+mod sound|return audio_get_name(snd_drcheat_open) + "/" + ((snd_drcheat_open == asset_get_index("snd_drcheat_open")) ? "same" : "diff");|snd_drcheat_open/same
+modhost builtin|var d = modloader_data_dir("LiveContextProbe");\nreturn (string_length(d) > 0) ? "dir" : "empty";|dir
+game script|return string(scr_debug());|0
+game object|return object_get_name(obj_mainchara) + "/" + string(obj_mainchara);|obj_mainchara/30
+audio group|return string(audiogroup_default) + "/" + string(audio_sfx);|0/1
+builtins and constants|return string(c_white) + "/" + string(abs(-3)) + "/" + string(room_speed > 0);|~16777215/3/
+mod script is a direct call|return scr_drcheat_flagnames();|@func:gml_Script_scr_drcheat_flagnames
+modhost builtin is a direct call|return modloader_data_dir("LiveContextProbe");|@func:modloader_data_dir

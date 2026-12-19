@@ -341,7 +341,8 @@ BepInEx sits on top of its runtime libraries.
     This is the editor's **Apply live** button (disabled today). Cards, all parked: t_fbc59e3f
     (Apply live for GML) after t_23fb48ec (task 46), t_f4284c4a (task 42, done: the backend is
     `gmlrt::ApplyLive`/`RevertLive`), t_ef468a92 (task 43),
-    t_122b9bb5 (task 44) and t_33d62c8a (Tier B writes); t_d740db12 for sprites/sounds (liveAssets).
+    t_122b9bb5 (task 44, done: names from the running game) and t_33d62c8a (Tier B writes);
+    t_d740db12 for sprites/sounds (liveAssets).
 17. **[feature] M: arrays/structs, watches, freezes** (inspector tiers C/D).
 18. **[bug] S: unload safety.** The pipe workers are pinned until exit because YYToolkit's callback
     vector had no dispatch/removal synchronization (YYToolkit task 21). Task 21 is now fixed:
@@ -530,10 +531,21 @@ locations and code-entry evidence for each one.
     codegen. Live: `FunctionDeclProbe` passed 21 checks on the DELTARUNE launcher (VM) and on
     Dwarf Eats Mountain (YYC), both exiting cleanly through `game_end`
     (`compiler/RUNTIME_COMPILER.md`, "Function declarations"; `compiler/tests/test_gml_functions.py`).
-44. **[feature] M: compile context from the live runner.** The compiler loads the data.win on disk.
-    With loose mods active the game runs a patched data.win, so names that only mods add are
-    unknown to the compiler. Implement Underanalyzer's `IGameContext` over YYTK lookups (asset,
-    script and function names), then no data.win is needed at all (RUNTIME_COMPILER.md piece 2).
+44. ~~**[feature] M: compile context from the live runner.**~~ **Done (2026-12-19, t_122b9bb5):**
+    the runtime compiler takes every name from the running game. `LiveContext.cs` implements
+    Underanalyzer's `IGameContext` (with `IBuiltins` and `IGlobalFunctions`) over a lookup callback
+    into GmlRuntime: built-ins and scripts through `Code_Function_Find` (so ModHost's `modloader_*`
+    and other run-time built-ins count), assets through `asset_get_index`/`asset_get_type` with
+    their runtime ids (game thread). Exports `RuntimeExports.SetLiveContext`/`CompileLive`; the
+    owner uses them when the compiler has them, else `CompileObject` (`GMLRT_CONTEXT=datawin`
+    forces that). Only the code generation profile (version, flags, audio group names) still comes
+    from the data.win, read once and cached in `mods/cache/gmlrt/`; with a cached profile no
+    data.win is read. Offline: `GmlObjectCompiler --live` gives identical objects to the data.win
+    context on both test games (`compiler/tests/test_gml_live_context.py`). Live: `LiveContextProbe`
+    passed 16 checks on DELTARUNE chapter 1 with CheatMenu (VM: `scr_drcheat_*` compile to
+    `call.i`, the mod's object/sprite/sound resolve with runtime ids; a data.win-context control run
+    fails on them) and 14 on Dwarf Eats Mountain (YYC: game script call, 2024 asset references)
+    (`compiler/RUNTIME_COMPILER.md`, "Live compile context").
 45. **[test] S: YYC script values.** Only `call.i` of a script is lowered. A script used as a value
     (`push.i` of its id, `method()`, `callv`) is linked unchanged and untested on YYC. On 2024
     codegen such values are `pushref` script references, linked correctly since 43 (declared

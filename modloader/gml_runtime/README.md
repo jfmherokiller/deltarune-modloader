@@ -48,6 +48,7 @@ ExecuteCodeObject".
 | `source/ClrHost.{hpp,cpp}` | in-process hostfxr host for the self-contained compiler (Windows and Linux) |
 | `tests/GmlRuntimeProbe.cpp` | test plugin: a second user next to RunnerCompiler (below) |
 | `tests/LiveReplaceProbe.cpp`, `tests/LiveProbe/` | test plugin and VM fixture loose mod for live replacement (below) |
+| `tests/LiveContextProbe.cpp`, `tests/livecontext/` | test plugin and per-game checks for the live compile context (below) |
 | `tests/FunctionDeclProbe.cpp` | test plugin for functions declared in runtime GML (below) |
 | `tests/logs/` | logs of the live-replacement runs |
 | `tests/clrhost-test.cpp` | host test: start the compiler runtime outside the game and call its exports |
@@ -114,6 +115,38 @@ GmlRuntime user, and the current compiler (`compiler/build/win-x64`) in `mods/to
 Run the DELTARUNE launcher under Proton (`GMLRT_PROBE_END=1 scripts/dr_game.sh start`) or Dwarf
 Eats Mountain under Wine with a private prefix. The game rewrites the root `aurie.log` on every
 launch, so back it up too.
+
+## Live compile context (ROADMAP 44)
+
+The owner compiles with names from the running game: it passes a lookup callback to the
+compiler's `SetLiveContext` and compiles through `CompileLive`, so names that only loose mods or
+plugins add (mod scripts, objects, sprites, sounds, ModHost's `modloader_*`) compile, with their
+runtime ids. Only the code generation profile is read from the data.win, once, and cached in
+`<game>/mods/cache/gmlrt/`. A compiler without these exports, `Options::liveContext = false` or
+`GMLRT_CONTEXT=datawin` give the data.win context. `gmlrt::CompilerInfo()` starts with
+`context live` when it is in use. Snippets that name assets compile only on the game thread.
+Design: `compiler/RUNTIME_COMPILER.md`, "Live compile context".
+
+## Live compile context test
+
+`LiveContextProbe.dll` (one DLL for VM and YYC) runs the checks in `<game>/gmlrt_livecontext.txt`
+after 300 object events (`label|GML body|expected`; `@func:<name>` checks that the body calls
+`<name>` directly; format at the top of the source), then a worker-thread compile that must
+refuse asset lookups. Log: `<game>/gmlrt_livecontext.log` (`probe done: N checks, 0
+failure(s)`); `GMLRT_PROBE_END=1` ends the game afterwards. The check files used are in
+`tests/livecontext/`, the logs in `tests/logs/livecontext_*`.
+
+Install, after backing up the install (md5 manifest), `mods/`, the root logs and (DELTARUNE) the
+save folder: the fork YYToolkit, `LiveContextProbe.dll` and `ModHost.dll` (for the `modloader_*`
+built-ins; `modloader/modhost/build.sh`) in `mods/aurie`, with the probe as the only GmlRuntime
+user, the current compiler (`compiler/build/win-x64`) in `mods/tools/compiler`, and the game's
+check file as `<game>/gmlrt_livecontext.txt`.
+- **VM (DELTARUNE chapter 1, CheatMenu installed):** `tests/livecontext/deltarune_chapter1.txt`.
+  Start chapter 1 directly under Proton: `proton run DELTARUNE.exe -game
+  'Z:\...\chapter1_windows\data.win' launcher switch_-1 returning_0` (no input needed). For the
+  control run set `GMLRT_CONTEXT=datawin`: the mod asset checks must fail.
+- **YYC (Dwarf Eats Mountain):** `tests/livecontext/dwarf_eats_mountain.txt`, Wine with a private
+  prefix.
 
 ## Shared-runtime test
 

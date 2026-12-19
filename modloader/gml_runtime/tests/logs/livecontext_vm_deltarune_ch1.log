@@ -1,0 +1,22 @@
+[06:43:10.872 pid 384] [LiveContextProbe] gmlrt::Init: AURIE_SUCCESS, created the runtime
+[06:43:11.276 pid 384] [LiveContextProbe] runtime created by this plugin; compiler: context live VM, GMS 2023.6.0.0, bytecode 17, profile cached in 91 ms (150 ms)
+[06:43:11.353 pid 384] [LiveContextProbe] VM runner
+[06:43:11.353 pid 384] [LiveContextProbe] check PASS: compiler uses the live context - context live VM, GMS 2023.6.0.0, bytecode 17, profile cached in 91 ms (150 ms)
+[06:43:11.354 pid 384] [LiveContextProbe] check PASS: checks loaded from gmlrt_livecontext.txt - 13 checks
+[06:43:11.363 pid 384] [LiveContextProbe] check PASS: mod script call - 4/3 (want 4/3, compile+link 9 ms)
+[06:43:11.364 pid 384] [LiveContextProbe] check PASS: mod script data - text_skip_disabled (want text_skip_disabled, compile+link 1 ms)
+[06:43:11.365 pid 384] [LiveContextProbe] check PASS: mod script as value - 4 (want 4, compile+link 0 ms)
+[06:43:11.365 pid 384] [LiveContextProbe] check PASS: mod object - obj_drcheat/same (want obj_drcheat/same, compile+link 1 ms)
+[06:43:11.366 pid 384] [LiveContextProbe] check PASS: mod sprite - spr_drcheat_icon/same (want spr_drcheat_icon/same, compile+link 0 ms)
+[06:43:11.366 pid 384] [LiveContextProbe] check PASS: mod sound - snd_drcheat_open/same (want snd_drcheat_open/same, compile+link 0 ms)
+[06:43:11.366 pid 384] [LiveContextProbe] check PASS: modhost builtin - dir (want dir, compile+link 0 ms)
+[06:43:11.367 pid 384] [LiveContextProbe] check PASS: game script - 0 (want 0, compile+link 0 ms)
+[06:43:11.367 pid 384] [LiveContextProbe] check PASS: game object - obj_mainchara/30 (want obj_mainchara/30, compile+link 1 ms)
+[06:43:11.367 pid 384] [LiveContextProbe] check PASS: audio group - 0/1 (want 0/1, compile+link 0 ms)
+[06:43:11.368 pid 384] [LiveContextProbe] check PASS: builtins and constants - 16777215/3/1 (want ~16777215/3/, compile+link 0 ms)
+[06:43:11.368 pid 384] [LiveContextProbe] check PASS: mod script is a direct call - func relocations: gml_Script_scr_drcheat_flagnames (want gml_Script_scr_drcheat_flagnames)
+[06:43:11.368 pid 384] [LiveContextProbe] check PASS: modhost builtin is a direct call - func relocations: modloader_data_dir (want modloader_data_dir)
+[06:43:11.371 pid 384] [LiveContextProbe] check PASS: worker-thread compile refuses asset lookups - compile: compile failed: Unexpected exception thrown: cannot look up "some_name_lc" here: asset names resolve on the game thread only (compile from a YYTK callback)
+
+[06:43:11.371 pid 384] [LiveContextProbe] probe done: 16 checks, 0 failure(s)
+[06:43:11.371 pid 384] [LiveContextProbe] calling game_end

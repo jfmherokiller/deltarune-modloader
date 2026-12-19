@@ -1,0 +1,20 @@
+[06:47:50.189 pid 404] [LiveContextProbe] gmlrt::Init: AURIE_SUCCESS, created the runtime
+[06:47:51.113 pid 404] [LiveContextProbe] runtime created by this plugin; compiler: context live YYC, GMS 2024.14.0.0, bytecode 17, profile read from data.win, cached in 400 ms (912 ms)
+[06:47:51.145 pid 404] [LiveContextProbe] YYC runner
+[06:47:51.145 pid 404] [LiveContextProbe] check PASS: compiler uses the live context - context live YYC, GMS 2024.14.0.0, bytecode 17, profile read from data.win, cached in 400 ms (912 ms)
+[06:47:51.146 pid 404] [LiveContextProbe] check PASS: checks loaded from gmlrt_livecontext.txt - 11 checks
+[06:47:51.155 pid 404] [LiveContextProbe] check PASS: game script call - 120 (want 120, compile+link 8 ms)
+[06:47:51.155 pid 404] [LiveContextProbe] check PASS: game script is a direct call - func relocations: gml_Script___spelunker_minutes_to_seconds (want gml_Script___spelunker_minutes_to_seconds)
+[06:47:51.157 pid 404] [LiveContextProbe] check PASS: object - oAdamantine/same (want oAdamantine/same, compile+link 2 ms)
+[06:47:51.157 pid 404] [LiveContextProbe] check PASS: sprite - sAdamantine/same (want sAdamantine/same, compile+link 0 ms)
+[06:47:51.157 pid 404] [LiveContextProbe] check PASS: font - fntMain2/same (want fntMain2/same, compile+link 0 ms)
+[06:47:51.158 pid 404] [LiveContextProbe] check PASS: room - rGame (want rGame, compile+link 0 ms)
+[06:47:51.158 pid 404] [LiveContextProbe] check PASS: sound - sndBoom1/same (want sndBoom1/same, compile+link 0 ms)
+[06:47:51.158 pid 404] [LiveContextProbe] check PASS: audio group - audioMusic (want audioMusic, compile+link 0 ms)
+[06:47:51.159 pid 404] [LiveContextProbe] check PASS: modhost builtin - dir (want dir, compile+link 0 ms)
+[06:47:51.159 pid 404] [LiveContextProbe] check PASS: modhost builtin is a direct call - func relocations: modloader_data_dir (want modloader_data_dir)
+[06:47:51.159 pid 404] [LiveContextProbe] check PASS: builtins and constants - 16777215/3 (want 16777215/3, compile+link 0 ms)
+[06:47:51.162 pid 404] [LiveContextProbe] check PASS: worker-thread compile refuses asset lookups - compile: compile failed: Unexpected exception thrown: cannot look up "some_name_lc" here: asset names resolve on the game thread only (compile from a YYTK callback)
+
+[06:47:51.162 pid 404] [LiveContextProbe] probe done: 14 checks, 0 failure(s)
+[06:47:51.162 pid 404] [LiveContextProbe] calling game_end

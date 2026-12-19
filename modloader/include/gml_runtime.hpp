@@ -8,9 +8,12 @@
 //
 // Three stages, each usable on its own:
 //   1. compile  GML -> linkable object (.gmlo text) by the in-process compiler: the managed export
-//               LooseModCompiler.RuntimeExports.CompileObject (Underanalyzer, the same code as the
+//               LooseModCompiler.RuntimeExports.CompileLive (Underanalyzer, the same code as the
 //               GmlObjectCompiler CLI) in the .NET runtime shipped in <game>/mods/tools/compiler.
-//               The data.win on disk is only the compile context (asset names, scripts, version).
+//               Names (built-ins, scripts, assets) come from the running game, so names that only
+//               loose mods or plugins add compile (ROADMAP 44); only the code generation profile
+//               (GameMaker version, flags) is read from the data.win, once, and cached. Older
+//               compilers: CompileObject against the data.win on disk.
 //   2. link     gmlo::Linker (gmlo_link.hpp) resolves every name against the live runner. The
 //               runner kind is detected there (YYTK IsYYCRunner); on YYC, compiled-script calls
 //               are lowered to script_execute. Nothing else differs between the runners.
@@ -48,11 +51,12 @@
 //   - Several live replacements of one target stack: the newest runs; reverting any of them
 //     leaves the newest remaining one (or the original) in place.
 //   - The source is a function/event body; it may declare functions (each becomes a new runner
-//     script, gmlo_link.hpp RunnerScripts). Names known only to the live game need ROADMAP 44.
+//     script, gmlo_link.hpp RunnerScripts) and use any name the running game has.
 //
 // Threads: Compile/Load/Run/CompileAndRun/Ready and the live calls on the game thread only (a
 // YYTK callback; they touch the runner). Init, StartCompiler, CompilerState, CompileObject and
-// ManagedFunction on any. Design and limits: compiler/RUNTIME_COMPILER.md, "Runtime GML API".
+// ManagedFunction on any, except that with the live context a snippet naming an asset compiles
+// only on the game thread (asset_get_index); elsewhere it fails with a "game thread" error. Design and limits: compiler/RUNTIME_COMPILER.md, "Runtime GML API".
 #pragma once
 #include <gmlo_link.hpp>
 #include <string>
@@ -69,6 +73,21 @@ namespace gmlrt
 	using CompileObjectFn = int (*)(const char* dataPath, const char* codeName, const char* gml, char* out, int capacity);
 	inline constexpr const char* kCompilerType = "LooseModCompiler.RuntimeExports, LooseModCompiler";
 	inline constexpr const char* kCompileObject = "CompileObject";
+
+	// Live compile context (ROADMAP 44, compiler/RUNTIME_COMPILER.md "Live compile context"): the
+	// compiler asks the running game for names through a LiveLookupFn the runtime passes in, so
+	// names that only loose mods or plugins add compile. Kinds: built-in function (1 = yes), script
+	// by its script-table name (out[0] = index), non-script asset (out[0] = index, out[1] =
+	// asset_get_type value). Negative = cannot answer on this thread (assets: game thread only).
+	enum LiveLookupKind : int { LookupBuiltinFunction = 0, LookupScript = 1, LookupAsset = 2 };
+	using LiveLookupFn = int (*)(int kind, const char* name, int* out);
+	// SetLiveContext: (data.win path, profile cache path, lookup, out, capacity) -> description
+	// length, or -(error length) - 1. The data.win is read only when the cached code generation
+	// profile is missing or stale. CompileLive: CompileObject against that context.
+	using SetLiveContextFn = int (*)(const char* dataPath, const char* cachePath, LiveLookupFn lookup, char* out, int capacity);
+	using CompileLiveFn = int (*)(const char* codeName, const char* gml, char* out, int capacity);
+	inline constexpr const char* kSetLiveContext = "SetLiveContext";
+	inline constexpr const char* kCompileLive = "CompileLive";
 
 	// The CLR is started once per process by the first StartCompiler(), on a worker thread
 	// (~100 ms, plus loading the compile context).
@@ -111,7 +130,8 @@ namespace gmlrt
 		// Starts the CLR and loads the compile context on a worker thread; once per process.
 		virtual void StartCompiler() = 0;
 		virtual int CompilerState() = 0;
-		// The compile-context result ("context VM"/"context YYC") or why the compiler failed.
+		// The compile-context result ("context live VM, GMS ...", or "context VM"/"context YYC" for
+		// the data.win context) or why the compiler failed.
 		virtual void CompilerInfo(TextFn out, void* user) = 0;
 		// The data.win used as compile context, and the compiler folder (UTF-8).
 		virtual const char* DataWin() = 0;
@@ -119,7 +139,8 @@ namespace gmlrt
 		// Another [UnmanagedCallersOnly] export of the hosted runtime ("Namespace.Type, Assembly").
 		// Null until CompilerState() is CompilerReady.
 		virtual void* ManagedFunction(const char* type, const char* method, TextFn err, void* user) = 0;
-		// GML source -> .gmlo text (`out` gets the text on success, the error otherwise). Any thread.
+		// GML source -> .gmlo text (`out` gets the text on success, the error otherwise). Any thread
+		// (live context: asset names only on the game thread).
 		virtual bool CompileObject(const char* source, const char* name, TextFn out, void* user) = 0;
 		// Compile + link, cached by (name, source). Empty name = gml_GlobalScript_gmlrt_<n>.
 		virtual gmlo::Linked* Compile(const char* source, const char* name, TextFn err, void* user) = 0;
@@ -146,6 +167,9 @@ namespace gmlrt
 		std::wstring compilerDir;   // default <exe folder>\mods\tools\compiler
 		std::string dataWin;        // default: the -game argument, else data.win (cwd)
 		bool startCompiler = true;  // call StartCompiler() (Load/Run of .gmlo need no CLR)
+		// Names from the running game (ROADMAP 44) when the compiler supports it; false, or the
+		// environment variable GMLRT_CONTEXT=datawin, compiles against the data.win on disk.
+		bool liveContext = true;
 	};
 
 	namespace detail

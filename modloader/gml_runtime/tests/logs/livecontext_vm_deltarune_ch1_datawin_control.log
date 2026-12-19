@@ -1,0 +1,21 @@
+[06:43:32.550 pid 384] [LiveContextProbe] gmlrt::Init: AURIE_SUCCESS, created the runtime
+[06:43:32.952 pid 384] [LiveContextProbe] runtime created by this plugin; compiler: context VM (355 ms)
+[06:43:33.034 pid 384] [LiveContextProbe] VM runner
+[06:43:33.034 pid 384] [LiveContextProbe] check FAIL: compiler uses the live context - context VM (355 ms)
+[06:43:33.035 pid 384] [LiveContextProbe] check PASS: checks loaded from gmlrt_livecontext.txt - 13 checks
+[06:43:33.081 pid 384] [LiveContextProbe] check PASS: mod script call - 4/3 (want 4/3, compile+link 46 ms)
+[06:43:33.087 pid 384] [LiveContextProbe] check PASS: mod script data - text_skip_disabled (want text_skip_disabled, compile+link 6 ms)
+[06:43:33.092 pid 384] [LiveContextProbe] check PASS: mod script as value - 4 (want 4, compile+link 6 ms)
+[06:43:33.097 pid 384] [LiveContextProbe] check FAIL: mod object - ERR Variable <unknown_object>.obj_drcheat(103840, -2147483648) not set before reading it. (want obj_drcheat/same, compile+link 4 ms)
+[06:43:33.101 pid 384] [LiveContextProbe] check FAIL: mod sprite - ERR Variable <unknown_object>.spr_drcheat_icon(103844, -2147483648) not set before reading it. (want spr_drcheat_icon/same, compile+link 4 ms)
+[06:43:33.105 pid 384] [LiveContextProbe] check FAIL: mod sound - ERR Variable <unknown_object>.snd_drcheat_open(103845, -2147483648) not set before reading it. (want snd_drcheat_open/same, compile+link 4 ms)
+[06:43:33.109 pid 384] [LiveContextProbe] check PASS: modhost builtin - dir (want dir, compile+link 4 ms)
+[06:43:33.113 pid 384] [LiveContextProbe] check PASS: game script - 0 (want 0, compile+link 4 ms)
+[06:43:33.117 pid 384] [LiveContextProbe] check PASS: game object - obj_mainchara/30 (want obj_mainchara/30, compile+link 4 ms)
+[06:43:33.121 pid 384] [LiveContextProbe] check PASS: audio group - 0/1 (want 0/1, compile+link 4 ms)
+[06:43:33.125 pid 384] [LiveContextProbe] check PASS: builtins and constants - 16777215/3/1 (want ~16777215/3/, compile+link 4 ms)
+[06:43:33.128 pid 384] [LiveContextProbe] check FAIL: mod script is a direct call - func relocations: @@This@@ (want gml_Script_scr_drcheat_flagnames)
+[06:43:33.132 pid 384] [LiveContextProbe] check PASS: modhost builtin is a direct call - func relocations: modloader_data_dir (want modloader_data_dir)
+[06:43:33.137 pid 384] [LiveContextProbe] check FAIL: worker-thread compile refuses asset lookups - compiled
+[06:43:33.137 pid 384] [LiveContextProbe] probe done: 16 checks, 6 failure(s)
+[06:43:33.137 pid 384] [LiveContextProbe] calling game_end

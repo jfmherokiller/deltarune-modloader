@@ -17,12 +17,14 @@ and could later live in YYToolkit.
    - Measured with `clrhost-test`, Linux native, Ch1: runtime up in 22 ms, first compile 303 ms
      (includes the data.win load), next compiles 6 ms.
    - Measured under Wine, Ch4: runtime up in 69 ms, first compile 1.2 s, next compiles 35 ms.
-2. **Game context** (partly done). `RuntimeExports.CompileObject` compiles against the game's
-   data.win on disk, loaded in-process with UndertaleModLib (VM or YYC; for YYC the missing chunks
-   are added by `ObjectCompiler.PrepareContext`). The general version implements Underanalyzer's
-   `IGameContext` from the live runner: asset names, built-in and script function tables, and the
-   variable list. YYToolkit already exposes most of these lookups. With that, the managed side
-   needs no data.win at all (ROADMAP 44).
+2. **Game context** (done, ROADMAP 44). The compiler takes every name from the running game:
+   `RuntimeExports.SetLiveContext` + `CompileLive` with Underanalyzer's `IGameContext`
+   implemented over runner lookups (`compiler/GmlObjectCompiler/LiveContext.cs`), so names that
+   only loose mods or plugins add compile and asset ids are the runtime ones. Only the code
+   generation profile (GameMaker version and a few data.win-wide flags) comes from the data.win,
+   read once and cached. See "Live compile context" below. `RuntimeExports.CompileObject`, which
+   compiles against the data.win on disk (VM or YYC; `ObjectCompiler.PrepareContext` adds YYC's
+   missing chunks), stays as the fallback for older compilers and `GMLRT_CONTEXT=datawin`.
 3. **Linking and running** (done on VM and YYC). The runner rewrites bytecode operands while it
    loads the CODE chunk: variable and function references become runtime ids. String indices
    are not rewritten. The rules are in "Load-time operand fixup" below, and
@@ -58,8 +60,9 @@ the compile cache. `gml_runtime.hpp` is the client (the interface `GmlRuntimeInt
 (`modloader/gml_runtime/README.md`).
 
 ```
-GML source ──CompileObject (managed, in-process)──> .gmlo text ──gmlo::Parse──> gmlo::Object
-   │ Underanalyzer via UndertaleModLib; data.win = compile context only (VM or YYC)
+GML source ──CompileLive (managed, in-process)──> .gmlo text ──gmlo::Parse──> gmlo::Object
+   │ Underanalyzer via UndertaleModLib; names from the live runner (LiveLookup callback),
+   │ code generation profile from the data.win (cached); CompileObject = data.win context
    ▼
 gmlo::Linker::Link (live runner tables, YYTK) ──> gmlo::Linked { CCode, VMBuffer, bytecode }
    │ var: GetBuiltinVariableIndex / GetVariableSlot   func: GetNamedRoutineIndex
@@ -71,7 +74,7 @@ gmlo::Linker::Run ──YYTK ExecuteCodeObject──> the runner's Code_Execute 
 
 | Stage | Code | Thread | Runner-specific |
 |---|---|---|---|
-| compile | `RuntimeExports.CompileObject` (`compiler/LooseModCompiler/RuntimeExports.cs`), which compiles `compiler/GmlObjectCompiler/GmlObject.cs` into the shipped compiler; the `GmlObjectCompiler` CLI uses the same file | any (locked) | YYC data.win gets empty `CODE`/`VARI`/`FUNC` and script declarations (`PrepareContext`) |
+| compile | `RuntimeExports.CompileLive` (`compiler/LooseModCompiler/RuntimeExports.cs`), which compiles `compiler/GmlObjectCompiler/GmlObject.cs` and `LiveContext.cs` into the shipped compiler; the `GmlObjectCompiler` CLI uses the same files | game thread (asset lookups call `asset_get_index`; locked) | the profile says VM or YYC; with `CompileObject`, a YYC data.win gets empty `CODE`/`VARI`/`FUNC` and script declarations (`PrepareContext`) |
 | link | `gmlo::Linker` (`modloader/include/gmlo_link.hpp`) | game | script-call lowering on YYC, chosen at run time by `IsYYCRunner`; every id is looked up live, so built-in indices that differ per runner version (`room_speed` 136 vs 139) need no table |
 | run | `gmlo::Linker::Run` | game | none: the `CCode`/`VMBuffer` layout is the same on both (sections below) |
 | API | `gmlrt::` (`modloader/include/gml_runtime.hpp`), one shared runtime per process | game (`Init`, `CompileObject`, compiler state: any) | none |
@@ -241,18 +244,17 @@ Fixtures and checks: `compiler/fixtures/function_decls` and `compiler/tests/test
 Reproduce: `modloader/gml_runtime/README.md`, "Function declaration test".
 
 Known limitations (all runners):
-- Live replacement (above) takes a function or event body (it may declare functions), and
-  names only a loose mod adds are unknown to the compiler (ROADMAP 44; reach them
-  through `global.<name>` or `script_execute(asset_get_index(...))` meanwhile). A GML exception
+- Live replacement (above) takes a function or event body (it may declare functions). A GML exception
   thrown inside a replaced script's linked code unwinds through the replacement callback; that
   path is untested. A hardware fault there is not caught.
 - Declared functions become runner scripts that are never removed (above). A YYC constructor
   called without `new` does not free that call's Locals. Only runners with one of the two
   verified script-table layouts (2023, 2024) can link objects that declare functions; others
   refuse with "script table layout not recognized".
-- The compile context is the data.win on disk. With loose mods active the game runs a patched
-  data.win, so names only a mod adds are unknown to the compiler (ROADMAP 44). Runtime ids are
-  always the live runner's, so linking is not affected.
+- Names come from the running game (ROADMAP 44, "Live compile context"); compiles that use the
+  live context must run on the game thread. `#macro`s and enums declared in the game's own
+  scripts are compile-time names that the runner does not keep, so they are unknown (they were
+  with the data.win context too).
 - On YYC only `call.i` of a game script is lowered (declared functions hold bytecode and are
   called directly). A game script used as a value is linked as a `pushref` script reference on
   2024 codegen (ROADMAP 43) but is not tested on YYC (ROADMAP 45).
@@ -268,6 +270,69 @@ Known limitations (all runners):
   it elsewhere refuses string relocations.
 - Plugins should not read files with a text-mode `std::ifstream` from `ModuleInitialize`: under
   Wine 11 it faulted in the builtin `ucrtbase` (`_ungetc_nolock`). RunnerCompiler reads with Win32.
+
+## Live compile context (ROADMAP 44)
+
+With loose mods active the game runs a patched data.win, so a compile context read from the
+data.win on disk misses every name a mod adds: a mod script compiled as a `callv` on a variable
+(which happens to work with the global instance as self), and a mod's object, sprite or sound
+as an undefined variable (`Variable <unknown_object>.obj_drcheat ... not set before reading it`).
+Built-ins that plugins register at run time (ModHost's `modloader_*`, extensions) were only known
+because `DefineModloaderBuiltins` listed them by hand. Asset ids were the disk data.win's.
+
+The compiler now asks the running game instead. `compiler/GmlObjectCompiler/LiveContext.cs`:
+
+| Underanalyzer asks | Answered by | Runner side (`GmlRuntime.cpp`, `Runtime::Lookup`) |
+|---|---|---|
+| built-in function? (`IBuiltins.LookupBuiltinFunction`) | `LiveBuiltins`: UTMT's version list, then the runner; found names are added to `BuiltinList.Functions` | `Code_Function_Find` (YYTK `GetNamedRoutineIndex`) index below 100000: every built-in, including ones registered at run time |
+| global function? (`IGlobalFunctions`) | `LiveGlobalFunctions`: `foo` is one when the runner has a script `gml_Script_foo` (GMLv2) or `foo`; found ones are defined in the base table as FUNC entries `gml_Script_foo` | `Code_Function_Find` index from 100000 up (the newest script of that name) |
+| script id (`GetScriptId`, `GetScriptIdByFunctionName`) | `LiveGameContext`: runtime script index, typed as a script reference on 2023.8+ | same |
+| asset id (`GetAssetId`) | `LiveGameContext`: runtime index, typed with the asset's reference type on 2023.8+; script and room-instance results are refused (as UTMT's own lookup) | `asset_get_index` + `asset_get_type`; a `VALUE_REF` result carries the index in its low word. Game thread only |
+| audio group (`GetAssetId`) | the profile's audio group list (compile-time constants without a runtime lookup by name) | none |
+| constants, built-in variables, version flags | UTMT's `BuiltinList` and `GlobalDecompileContext`, driven by the profile | none |
+
+UndertaleModLib still encodes the instructions and keeps the strings and FUNC/VARI entries, on a
+synthetic `UndertaleData` that holds no game names (`UndertaleData.CreateNew`, with the profile's
+version, bytecode version, short-circuit, array copy-on-write and code-locals settings). Its code
+builder calls some lookups on the concrete classes rather than the interfaces, which is why the
+live answers are written into the shared tables as they are found. Misses are remembered for one
+compile only, since the runner's tables grow (mods load, earlier snippets declare functions).
+
+The code generation profile (`CodegenProfile`) is what the runner cannot tell: GameMaker version
+and branch, bytecode version, short-circuit, array copy-on-write, whether FUNC has code locals,
+VM or YYC, and the audio group names. Loose mods never change it. `SetLiveContext` reads it from
+`<exe folder>\mods\cache\gmlrt\profile-<hash of the data.win path>.txt`, or, when that is
+missing or was made from a different data.win (size and time), from the data.win (then writes the
+cache). With a cached profile the data.win is not read at all, and the context is ready in 70-170
+ms instead of a full data.win load.
+
+Runtime side: `gmlrt::Init` (the owner) starts the CLR, then `SetLiveContext` with the
+`LiveLookup` callback and warms the compiler with `return 0;`. Compiles go through `CompileLive`.
+It falls back to the data.win context (`CompileObject`) when the compiler has no live exports (an
+older release), when `SetLiveContext` fails, with `Options::liveContext = false` or with the
+environment variable `GMLRT_CONTEXT=datawin`. `gmlrt::CompilerInfo()` starts with `context live`
+when the live context is in use. Asset lookups call a built-in, so a live compile must run on the
+game thread (where `gmlrt::Compile`, `ApplyLive` and `CompileAndRun` run anyway). On any other
+thread (`gmlrt::CompileObject` from a worker) a snippet naming an asset fails to compile with
+"asset names resolve on the game thread only" instead of resolving wrongly.
+
+Offline check: `GmlObjectCompiler --live <data.win> <out> <snippets>` runs the same path with the
+data.win's names standing in for the runner's (`DataWinNames`). `compiler/tests/test_gml_live_context.py`
+compiles every runtime fixture plus `compiler/fixtures/live_context` both ways for the DELTARUNE
+launcher (VM, 2023.6) and Dwarf Eats Mountain (YYC, 2024.14) and requires identical objects
+(push.s operands aside: compile-time string indices, which the linker replaces).
+
+Live (2026-12-19), test plugin `LiveContextProbe` (`modloader/gml_runtime/tests`, checks in
+`tests/livecontext/`, logs in `tests/logs/livecontext_*`), with ModHost installed for its
+`modloader_*` built-ins:
+
+| Runner | Game | Result |
+|---|---|---|
+| VM | DELTARUNE chapter 1 with the CheatMenu loose mod, Proton CachyOS | 16 checks, 0 failures: calls of `scr_drcheat_nospare`/`scr_drcheat_flagnames` (only in the patched data.win) compile to `call.i gml_Script_scr_drcheat_*`, a mod script as a value, the mod's `obj_drcheat`, `spr_drcheat_icon` and `snd_drcheat_open` with their runtime ids, `modloader_data_dir` as a direct call, game names and audio groups. Profile read from the data.win on the first run (344 ms), cached afterwards (68-91 ms). Control run with `GMLRT_CONTEXT=datawin`: the three mod assets fail with "not set before reading it" and the mod script compiles to a variable call |
+| YYC | Dwarf Eats Mountain 1.1.0, Wine 11.23 | 14 checks, 0 failures: a compiled game script call (`call.i`, lowered to `script_execute` by the linker), objects, sprites, fonts, rooms, sounds and an audio group through 2024 asset references, `modloader_data_dir` as a direct call |
+
+Both runs also checked that a compile on a worker thread refuses asset lookups with the
+game-thread error, and ended through `game_end` with a clean exit.
 
 ## Spike plugin (`RunnerCompiler/`, `build.sh`)
 

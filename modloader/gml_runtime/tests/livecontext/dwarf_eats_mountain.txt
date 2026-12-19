@@ -1,0 +1,12 @@
+# Dwarf Eats Mountain (YYC, GMS 2024.14: asset references) with ModHost (modloader_* built-ins).
+game script call|return string(__spelunker_minutes_to_seconds(2));|120
+game script is a direct call|return __spelunker_minutes_to_seconds(2);|@func:gml_Script___spelunker_minutes_to_seconds
+object|return object_get_name(oAdamantine) + "/" + ((oAdamantine == asset_get_index("oAdamantine")) ? "same" : "diff");|oAdamantine/same
+sprite|return sprite_get_name(sAdamantine) + "/" + ((sAdamantine == asset_get_index("sAdamantine")) ? "same" : "diff");|sAdamantine/same
+font|return font_get_name(fntMain2) + "/" + ((fntMain2 == asset_get_index("fntMain2")) ? "same" : "diff");|fntMain2/same
+room|return room_get_name(rGame);|rGame
+sound|return audio_get_name(sndBoom1) + "/" + ((sndBoom1 == asset_get_index("sndBoom1")) ? "same" : "diff");|sndBoom1/same
+audio group|return audio_group_name(audioMusic);|audioMusic
+modhost builtin|var d = modloader_data_dir("LiveContextProbe");\nreturn (string_length(d) > 0) ? "dir" : "empty";|dir
+modhost builtin is a direct call|return modloader_data_dir("LiveContextProbe");|@func:modloader_data_dir
+builtins and constants|return string(c_white) + "/" + string(abs(-3));|16777215/3

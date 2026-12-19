@@ -42,6 +42,8 @@
     <Compile Include="../../modloader/tools/ImportLooseMod.csx" Link="ImportLooseMod.cs" />
     <!-- GML -> .gmlo object compiler, shared with the GmlObjectCompiler CLI (RuntimeExports.CompileObject) -->
     <Compile Include="../GmlObjectCompiler/GmlObject.cs" Link="GmlObject.cs" />
+    <!-- compile context from the running game (RuntimeExports.SetLiveContext / CompileLive, ROADMAP 44) -->
+    <Compile Include="../GmlObjectCompiler/LiveContext.cs" Link="LiveContext.cs" />
     <ProjectReference Include="../../external/UndertaleModTool/UndertaleModLib/UndertaleModLib.csproj" />
   </ItemGroup>
 </Project>

@@ -121,13 +121,15 @@ public static class ObjectCompiler
     }
 
     /// <summary>Compiles <paramref name="source"/> as code entry <paramref name="name"/> (a gml_GlobalScript_* or
-    /// gml_Object_* name selects the script kind) and returns the unlinked object.</summary>
-    public static GmlObject Compile(UndertaleData data, string name, string source)
+    /// gml_Object_* name selects the script kind) and returns the unlinked object. <paramref name="context"/>
+    /// overrides the name lookups (LiveContext.cs: names from the running game); by default the names
+    /// are <paramref name="data"/>'s.</summary>
+    public static GmlObject Compile(UndertaleData data, string name, string source, GlobalDecompileContext context = null)
     {
         // Pass the prepared function table: a fresh GlobalDecompileContext rebuilds it from CODE/FUNC
         // and would drop the YYC script declarations PrepareContext added.
-        if (data.GlobalFunctions is null) GlobalDecompileContext.BuildGlobalFunctionCache(data);
-        var group = new CodeImportGroup(data, new GlobalDecompileContext(data, data.GlobalFunctions)) { AutoCreateAssets = false };
+        if (context is null && data.GlobalFunctions is null) GlobalDecompileContext.BuildGlobalFunctionCache(data);
+        var group = new CodeImportGroup(data, context ?? new GlobalDecompileContext(data, data.GlobalFunctions)) { AutoCreateAssets = false };
         group.QueueReplace(name, source);
         var result = group.Import(false);
         if (!result.Successful) throw new InvalidDataException("compile failed: " + result.PrintAllErrors(false));

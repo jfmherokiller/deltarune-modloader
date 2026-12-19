@@ -161,7 +161,10 @@ public static void DefineModloaderBuiltins(UndertaleData data)
 Call it in three places:
 - `ImportLooseMod.csx`, before building the `CodeImportGroup`;
 - `ObjectCompiler.PrepareContext`, for VM data too. Today that method returns early for VM;
-- the runtime path, `RuntimeExports.CompileObject`, through `PrepareContext`.
+- the runtime path, `RuntimeExports.CompileObject`, through `PrepareContext`. (Since ROADMAP 44
+  the runtime compiles with the live context, `RuntimeExports.CompileLive`, which asks the runner
+  for built-ins and so sees the registered `modloader_*` functions without this list; the list
+  still serves the data.win fallback.)
 
 The C++ table in ModHost and this C# list are the only two copies. Add a unit test that
 compares them; the test can read the C++ source.

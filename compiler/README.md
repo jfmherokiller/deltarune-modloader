@@ -13,7 +13,7 @@ Our own GML compiler pipeline, built from UndertaleModLib + Underanalyzer
 | `tools/runtime_bytecode_fixtures.py` | Pairs a spike named capture with the served data.win: offline/runtime `.bin` files and side-by-side listings. |
 | `fixtures/runtime_bytecode/` | Live-captured runtime vs. pre-fixup bytecode for seven GML snippets (ROADMAP 41). |
 | `tools/bytecode_fixup.py` | The runner's load-time operand fixup (variable/function ids), see RUNTIME_COMPILER.md. |
-| `GmlObjectCompiler/` | GML snippet -> linkable object (`.gmlo`): Underanalyzer bytecode with open reference operands plus relocations. Works against VM and YYC data.win files. Runtime linker for VM and YYC: `modloader/include/gmlo_link.hpp` (RUNTIME_COMPILER.md "Linking and running compiled GML"). |
+| `GmlObjectCompiler/` | GML snippet -> linkable object (`.gmlo`): Underanalyzer bytecode with open reference operands plus relocations. Works against VM and YYC data.win files. Runtime linker for VM and YYC: `modloader/include/gmlo_link.hpp` (RUNTIME_COMPILER.md "Linking and running compiled GML"). `LiveContext.cs` is the compile context from the running game used in game (`RuntimeExports.CompileLive`, ROADMAP 44); `--live` runs it with the data.win's names as a stand-in. |
 | `tools/gml_object.py` | Reads `.gmlo` files and links them offline (same rules as `gmlo_link.hpp`). |
 | `fixtures/runtime_link/` | Five snippets as `.gmlo`, a link plan, and the bytes the in-game linker produced on the VM launcher (ROADMAP 4). |
 | `fixtures/runtime_gml/` | The `gmlrt` smoke test: one GML source compiled, linked and run in the game on a VM (DELTARUNE launcher) and a YYC runner (Dwarf Eats Mountain), with objects, linked bytes and logs (`tests/test_gml_runtime.py`). |

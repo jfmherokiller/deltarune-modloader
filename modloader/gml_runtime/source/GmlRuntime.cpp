@@ -49,14 +49,34 @@ namespace gmlrt
 			return Narrow(full);
 		}
 
-		// <exe folder>\mods\tools\compiler: where the loader's release ships the compiler.
-		std::wstring DefaultCompilerDir()
+		// The game's exe folder, with a trailing separator.
+		std::wstring ExeDir()
 		{
 			wchar_t exe[MAX_PATH * 2]{};
 			GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
 			std::wstring dir = exe;
 			dir.resize(dir.find_last_of(L"\\/") + 1);
-			return dir + L"mods\\tools\\compiler";
+			return dir;
+		}
+
+		// <exe folder>\mods\tools\compiler: where the loader's release ships the compiler.
+		std::wstring DefaultCompilerDir() { return ExeDir() + L"mods\\tools\\compiler"; }
+
+		// <exe folder>\mods\cache\gmlrt\profile-<hash of the data.win path>.txt: the code generation
+		// profile of the live compile context (mods/cache is never a loose mod).
+		std::string ProfileCachePath(const std::string& dataWin)
+		{
+			uint64_t h = 1469598103934665603ull;   // FNV-1a over the lower-cased path
+			for (char ch : dataWin) { h ^= (uint8_t)(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch); h *= 1099511628211ull; }
+			char name[40];
+			snprintf(name, sizeof(name), "profile-%016llx.txt", (unsigned long long)h);
+			return Narrow(ExeDir() + L"mods\\cache\\gmlrt\\") + name;
+		}
+
+		bool LiveContextDisabledByEnv()
+		{
+			wchar_t v[16] = {};
+			return GetEnvironmentVariableW(L"GMLRT_CONTEXT", v, 16) && _wcsicmp(v, L"datawin") == 0;
 		}
 
 		void Send(TextFn fn, void* user, const std::string& text) { if (fn) fn(user, text.data(), text.size()); }
@@ -95,6 +115,8 @@ namespace gmlrt
 
 		std::string StatusText(Aurie::AurieStatus st) { return Aurie::AurieStatusToString(st); }
 
+		int LiveLookup(int kind, const char* name, int* out);   // the compiler's name callback (below)
+
 		class Runtime final : public GmlRuntimeInterface
 		{
 		public:
@@ -102,7 +124,8 @@ namespace gmlrt
 				: m_Module(module), m_Yytk(yytk),
 				  m_CompilerDirW(o.compilerDir.empty() ? DefaultCompilerDir() : o.compilerDir),
 				  m_CompilerDir(Narrow(m_CompilerDirW)),
-				  m_DataWin(o.dataWin.empty() ? DefaultDataWin() : o.dataWin)
+				  m_DataWin(o.dataWin.empty() ? DefaultDataWin() : o.dataWin),
+				  m_LiveWanted(o.liveContext && !LiveContextDisabledByEnv())
 			{
 				GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 					reinterpret_cast<LPCWSTR>(&DefaultCompilerDir), &m_Owner);
@@ -288,6 +311,9 @@ namespace gmlrt
 			std::mutex m_ClrLock, m_InfoLock;
 			std::atomic<int> m_State{CompilerNotStarted};
 			std::atomic<CompileObjectFn> m_Compile{nullptr};
+			std::atomic<CompileLiveFn> m_CompileLive{nullptr};
+			bool m_LiveWanted = true;
+			std::atomic<DWORD> m_GameThread{0};
 			std::string m_Info;
 			// linker and cache (game thread)
 			std::unique_ptr<gmlo::Linker> m_Linker;
@@ -331,16 +357,111 @@ namespace gmlrt
 						error = "CompileObject lookup failed: " + m_Clr.Error();
 				}
 				if (!fn) { SetInfo(error + " (compiler " + m_CompilerDir + ")"); m_State.store(CompilerFailed); return; }
+				// Live compile context (ROADMAP 44) when wanted and the compiler has it; else, or
+				// when it cannot be set up, the data.win on disk.
+				std::string live;
+				if (m_LiveWanted && StartLiveContext(live))
+				{
+					// warm the compiler up (JIT) with a snippet that asks for no names
+					std::string text;
+					const bool warm = CallCompiler("gml_GlobalScript_gmlrt_warm", "return 0;", text);
+					SetInfo(live + (warm ? "" : "; warm-up compile failed: " + text) + " (" + std::to_string(GetTickCount64() - t0) + " ms)");
+					m_State.store(CompilerReady);
+					return;
+				}
 				m_Compile.store(fn);
 				std::string text;
 				const bool ok = CallCompiler("gml_GlobalScript_gmlrt_warm", "", text);
-				SetInfo(text + " (" + std::to_string(GetTickCount64() - t0) + " ms)");
+				SetInfo(text + (live.empty() ? "" : " (" + live + ")") + " (" + std::to_string(GetTickCount64() - t0) + " ms)");
 				if (!ok) m_Compile.store(nullptr);
 				m_State.store(ok ? CompilerReady : CompilerFailed);
 			}
 
+			// Worker thread: sets up the live context. False with `why` when the compiler has no
+			// live context exports (an older release) or it failed (no data.win and no cached profile).
+			bool StartLiveContext(std::string& why)
+			{
+				SetLiveContextFn set = nullptr;
+				CompileLiveFn compile = nullptr;
+				{
+					std::lock_guard lock(m_ClrLock);
+					set = reinterpret_cast<SetLiveContextFn>(m_Clr.Function(kCompilerType, kSetLiveContext));
+					compile = reinterpret_cast<CompileLiveFn>(m_Clr.Function(kCompilerType, kCompileLive));
+				}
+				if (!set || !compile) { why = "compiler without a live context, using the data.win"; return false; }
+				m_LiveRuntime.store(this);
+				std::vector<char> out(4096);
+				const std::string cache = ProfileCachePath(m_DataWin);
+				const int n = set(m_DataWin.c_str(), cache.c_str(), &LiveLookup, out.data(), (int)out.size());
+				const std::string text(out.data(), (size_t)std::min<int>(n < 0 ? -n - 1 : n, (int)out.size() - 1));
+				if (n < 0) { why = "live context failed: " + text + "; using the data.win"; return false; }
+				m_CompileLive.store(compile);
+				why = text;
+				return true;
+			}
+
+		public:
+			// The compiler's name lookups (LiveLookupKind). Code_Function_Find is a read of the
+			// runner's tables, so built-ins and scripts answer on any thread; assets need
+			// asset_get_index, so only on the game thread (the thread that last entered Compile).
+			int Lookup(int kind, const char* name, int* out)
+			{
+				switch (kind)
+				{
+				case LookupBuiltinFunction:
+				{
+					int id = -1;
+					return AurieSuccess(m_Yytk->GetNamedRoutineIndex(name, &id)) && id >= 0 && id < gmlo::kScriptIdBase ? 1 : 0;
+				}
+				case LookupScript:
+				{
+					int id = -1;
+					if (!AurieSuccess(m_Yytk->GetNamedRoutineIndex(name, &id)) || id < gmlo::kScriptIdBase) return 0;
+					out[0] = id - gmlo::kScriptIdBase;
+					return 1;
+				}
+				case LookupAsset:
+				{
+					if (GetCurrentThreadId() != m_GameThread.load()) return -1;
+					RValue index = m_Yytk->CallBuiltin("asset_get_index", { RValue(name) });
+					int i = -1;
+					if (index.m_Kind == VALUE_REF)   // GMS 2023.8+: a typed reference; the index is the low word
+					{
+						i = (int32_t)(uint32_t)(index.m_i64 & 0xFFFFFFFFu);
+						if (i >= 0x1000000) i &= 0xFFFFFF;
+					}
+					else if (index.IsNumberConvertible())
+						i = (int)index.ToDouble();
+					if (i < 0) return 0;
+					RValue type = m_Yytk->CallBuiltin("asset_get_type", { RValue(name) });
+					if (!type.IsNumberConvertible()) return 0;
+					out[0] = i;
+					out[1] = (int)type.ToDouble();
+					return 1;
+				}
+				}
+				return -1;
+			}
+
+			static inline std::atomic<Runtime*> m_LiveRuntime{nullptr};
+
+		private:
+
 			bool CallCompiler(const std::string& name, const std::string& source, std::string& text) const
 			{
+				if (CompileLiveFn live = m_CompileLive.load())
+				{
+					std::vector<char> out(1 << 16);
+					int n = live(name.c_str(), source.c_str(), out.data(), (int)out.size());
+					if (n >= (int)out.size())   // too long for the buffer: once more with the reported size
+					{
+						out.resize((size_t)n + 1);
+						n = live(name.c_str(), source.c_str(), out.data(), (int)out.size());
+					}
+					const int len = n < 0 ? -n - 1 : n;
+					text.assign(out.data(), (size_t)std::min<int>(len, (int)out.size() - 1));
+					return n >= 0;
+				}
 				CompileObjectFn compile = m_Compile.load();
 				if (!compile)
 				{
@@ -362,6 +483,7 @@ namespace gmlrt
 
 			bool ReadyImpl(std::string& err)
 			{
+				m_GameThread.store(GetCurrentThreadId());   // every caller is on the game thread
 				if (m_Linker) return true;
 				if (!gmlo::HasExecuteCodeObject(m_Yytk))
 				{
@@ -569,6 +691,15 @@ namespace gmlrt
 				return true;
 			}
 		};
+	}
+
+	namespace
+	{
+		int LiveLookup(int kind, const char* name, int* out)
+		{
+			Runtime* rt = Runtime::m_LiveRuntime.load();
+			return rt && name && out ? rt->Lookup(kind, name, out) : -1;
+		}
 	}
 
 	GmlRuntimeInterface* detail::CreateOwner(Aurie::AurieModule* module, YYTKInterface* yytk, const Options& options)
