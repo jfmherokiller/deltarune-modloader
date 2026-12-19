@@ -12,7 +12,8 @@ implemented** (ROADMAP 13): a separate `RunnerMutate-<pid>` endpoint, editor
 authorization per connection, expected-value checks, same-turn readback and
 conditional undo (protocol in `runtime/README.md`, "Scalar write pipe"). They pass the
 synthetic native, transport, interop and UI tests and are live-verified on both VM
-(DELTARUNE) and YYC (Dwarf Eats Mountain) below. Nested expansion, watches and freezes
+(DELTARUNE) and YYC (Dwarf Eats Mountain) below. A real combined session with the Scripts
+panel (ROADMAP 15) passed on VM (ROADMAP 64, below). Nested expansion, watches and freezes
 remain plan, not shipped support.
 
 ## Reference and interaction model
@@ -196,8 +197,9 @@ same thing:
 - **Guards:** session nonce, request-ID dedupe, same room, target re-resolved (instance `id`
   and object name), expected type and value, strict parse, readback on the same turn.
 - **Identity:** the pipe is user-only with remote clients rejected and
-  `FILE_FLAG_FIRST_PIPE_INSTANCE`; on Linux the relay needs the registry token, and the
-  registry's Unix PID and start time are checked. The editor does not yet call
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`; on Linux the relay needs the registry token, entries are
+  scoped per Wine prefix, and an entry is listed only after an authenticated relay ping
+  (ROADMAP 65; the registry's Unix PID/start time are wineserver's). The editor does not yet call
   `GetNamedPipeServerProcessId` on Windows (Node has no binding).
   TODO: add it if a native helper becomes available.
 
@@ -228,6 +230,7 @@ The scripts and fixture mod used for the VM run are in `editor/tests/live/` (see
 |---|---|---|
 | VM (DELTARUNE) | **live-verified 2026-12-15**, all in-scope cases pass (checklist below) | t_30fbe37e |
 | YYC (Dwarf Eats Mountain) | **live-verified 2026-12-15**: all in-scope cases pass except int32 (no int32 field exists in this game); one fix (float32 builtin readback) | t_a7e203cc |
+| VM, combined with the Scripts panel | **live-verified 2026-12-17** (ROADMAP 64, below); a YYC combined session is ROADMAP 67 | t_6c973dc4 |
 
 ### YYC results: Dwarf Eats Mountain 1.1.0 (t_a7e203cc)
 
@@ -383,7 +386,7 @@ Edge cases:
   `RUNNER_STUDIO_RUNTIME_DIR`. `TcpRelay::Stop` deletes the entry only while it still holds its
   own token (test in `inspector-transport.cpp`).
 
-**Open (follow-ups, not write-path defects):**
+**Follow-ups found here (not write-path defects), both fixed by ROADMAP 65 (`f84c853`):**
 
 - The registry `unixPid` is the **wineserver's** PID, not the game's (Wine evidently serves the
   `/proc/self/stat` open from wineserver). So a process that exits while its prefix lives on keeps

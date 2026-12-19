@@ -289,7 +289,7 @@ BepInEx sits on top of its runtime libraries.
 9. **[feature] S: a release flavour without the DELTARUNE parts.** Loader, Aurie, YYToolkit and
    RunnerEditor only, installable into any GameMaker game.
 10. **[test] M: second YYC game, second runner version.** Every YYC result so far comes from one
-    game.
+    game. Include a live Tier B int32 write: Dwarf Eats Mountain has no int32 field (task 13).
 11. **[bug] S: version checks in `yyc_vm_probe`.** It hard-codes `CCode` offsets from 2024.14;
     check the runner version before use, or derive the offsets from `Code_Execute`.
 12. Replaced by the specific tasks 33–40 below (2026-11-08).
@@ -310,8 +310,9 @@ BepInEx sits on top of its runtime libraries.
    field on Dwarf Eats Mountain, which does not expose one; synthetic coverage remains in
    place.
 
-   Follow-ups: task 64 covers a real combined Scripts + writes session; the Wine registry
-   identity and writes-enabled labels are tracked in task 65.
+   Follow-ups: the real combined Scripts + writes session passed (task 64, VM); the Wine
+   registry identity and writes-enabled labels are fixed (task 65). The DEM int32 gap is
+   tracked with the second YYC game (task 10).
 
 14. ~~**[test] S: chapter-transition reconnection on DELTARUNE.**~~ **Done (2026-12-17,
     t_0613158a):** Runner Studio now follows the game across `game_change`. On a lost sample it
@@ -332,9 +333,11 @@ BepInEx sits on top of its runtime libraries.
     events, runtime index/name, opt-in call count, and native address where supplied (YYC).
     It refreshes with the runtime snapshot and supports filtering plus name/call sorting; it has
     no VM/YYC-specific panel branch. Native and Electron synthetic tests cover the hook snapshot
-    and UI. The counter is bounded by GmScriptHooks' existing 64-detour pool, and no real game
-    session was available for this panel after it landed; task 64 is the live combined-session
-    follow-up.
+    and UI. Live on VM: the panel showed 48 counted rows next to Tier B writes in one real
+    Runner Studio connection on DELTARUNE Chapter 2 (task 64; record in
+    [`editor/LIVE_INSPECTOR_PLAN.md`](../editor/LIVE_INSPECTOR_PLAN.md#combined-scripts--tier-b-session-roadmap-64)).
+    Not yet live on YYC, and YYC counts are bounded by GmScriptHooks' 64-detour pool
+    (`MaxYycObserved`); both are task 67.
 
 16. **[feature] L: live code.** Once task 4 works, "Run GML" and "replace script" behind their own
     capability, VM and YYC tested separately.
@@ -715,10 +718,15 @@ Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df76
     48 counted rows; `gml_Script___view_get` had 54,094 calls (VM supplies no native address).
     The test DLL and `TierBTest` fixture were removed and the prior DLL's SHA-256 was restored.
     Full record: [`editor/LIVE_INSPECTOR_PLAN.md`](../editor/LIVE_INSPECTOR_PLAN.md#combined-scripts--tier-b-session-roadmap-64).
-65. **[bug] S: Wine Runner Studio registry identity and write-mode labels.** The registry uses
-    wineserver's Unix PID/start time, so exited games and different prefixes can collide; obtain
-    the actual game-process identity or preserve a collision-proof scoped registry entry. While
-    writes are enabled, ensure every Runtime Explorer label consistently says so.
+65. ~~**[bug] S: Wine Runner Studio registry identity and write-mode labels.**~~ **Done
+    (2026-12-19, t_a09ad1b4, `f84c853`):** the registry used wineserver's Unix PID/start time, so
+    exited games and different prefixes could collide. The relay now writes
+    `RunnerEditor-<wine pid>-<scope>.json` (scope = 128-bit SHA-256 of the prefix path, which is
+    never written), and discovery lists an entry only after an authenticated `RUNNER-RELAY/1`
+    ping/pong, so an exited launcher's wineserver-held listener is hidden. The Runtime panel mode
+    and workspace header follow the write-session state. Live-checked on DELTARUNE across a
+    launcher → Chapter 2 switch; details in `editor/runtime/README.md` ("Security and lifecycle
+    limits", Linux registry entries).
 66. ~~**[test] S: Runner Studio tests close without a person.**~~ **Done (2026-12-19,
     t_64382c2d):** a ROADMAP 16 script-editing test left a dirty buffer and waited on the
     native *Discard and close* prompt until the owner clicked it. Automated launches (UI tests,
@@ -727,6 +735,13 @@ Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df76
     `editor/lib/close-guard.cjs`), a 10 s bounded close that kills and fails, and cleanup that
     survives failures. E2E covers a dirty GML buffer after Apply live closing without a prompt
     and a normal launch still prompting (dialog stubbed).
+67. **[test] S: script panel on YYC, and counts past 64 scripts.** Task 15's Scripts tab is
+    live-verified only on VM (task 64). Run it on a YYC game (Dwarf Eats Mountain) with Tier B
+    writes in the same connection and check names, call counts and native addresses. On YYC,
+    counting goes through GmScriptHooks' detour pool (`MaxYycObserved = 64` in
+    `modloader/yyc_interop/include/script_hooks.hpp`), so a game with more hot scripts shows at
+    most 64 counted rows. Decide whether to grow the pool, count on demand for the visible or
+    filtered rows, or mark the list as capped in the panel. No card yet.
 
 ## What goes upstream (proposed policy)
 
