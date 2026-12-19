@@ -19,6 +19,7 @@ struct Snapshot {
     bool hasRoom = false;
     bool inspectVariables = false; // Advertise only after independent inspector starts.
     bool writeScalars = false;     // Tier B write pipe started and this runner type has a backend.
+    bool liveCode = false;         // Tier E runtime compiler + replacement backend are ready.
     uint8_t scriptCount = 0;
     ScriptCountSnapshot scripts[MaxScriptCounts]{};
     RunnerType runnerType = RunnerType::Unknown;

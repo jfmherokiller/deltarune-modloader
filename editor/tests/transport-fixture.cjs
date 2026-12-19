@@ -23,6 +23,7 @@ const PIPES = {
   snapshot: pid => `\\\\.\\pipe\\RunnerEditor-${pid}`,
   inspect: pid => `\\\\.\\pipe\\RunnerInspector-${pid}`,
   mutate: pid => `\\\\.\\pipe\\RunnerMutate-${pid}`,
+  live: pid => `\\\\.\\pipe\\RunnerLive-${pid}`,
 };
 const listen = (server, target) => new Promise((resolve, reject) => server.once('error', reject).listen(target, resolve));
 const close = server => new Promise(resolve => server.listening ? server.close(resolve) : resolve());
@@ -51,7 +52,7 @@ async function relayFor(pid, scope = defaultScope(pid)) {
       const newline = head.indexOf(10);
       if (newline < 0) { if (head.length > 256) client.destroy(); return; }
       client.off('data', onData);
-      const match = /^RUNNER-RELAY\/1 ([0-9a-f]{64}) (ping|snapshot|inspect|mutate)$/.exec(head.subarray(0, newline).toString());
+      const match = /^RUNNER-RELAY\/1 ([0-9a-f]{64}) (ping|snapshot|inspect|mutate|live)$/.exec(head.subarray(0, newline).toString());
       if (match && match[1] === state.token && match[2] === 'ping') {
         if (head.length !== newline + 1) return client.destroy();
         return client.end('RUNNER-RELAY/1 pong\n');

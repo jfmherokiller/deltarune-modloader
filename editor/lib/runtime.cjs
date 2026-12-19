@@ -9,7 +9,7 @@ function validate(value, pid) {
       !integer(value.events)) {
     throw new Error('Invalid runtime snapshot protocol/schema');
   }
-  if (!value.capabilities || value.capabilities.inspect !== true || value.capabilities.liveCode !== false || value.capabilities.liveAssets !== false) {
+  if (!value.capabilities || value.capabilities.inspect !== true || typeof value.capabilities.liveCode !== 'boolean' || value.capabilities.liveAssets !== false) {
     throw new Error('Invalid runtime snapshot capabilities');
   }
   for (const flag of ['inspectVariables', 'writeScalars', 'writeBuiltins'])
@@ -31,7 +31,7 @@ const TIMEOUT_MS = 1200;
 function validPid(pid) { return Number.isInteger(pid) && pid > 0 && pid <= 0xffffffff; }
 function pipeFor(pid) { return `\\\\.\\pipe\\RunnerEditor-${pid}`; }
 const CHANNEL_PIPES = { snapshot: pipeFor, inspect: pid => `\\\\.\\pipe\\RunnerInspector-${pid}`,
-  mutate: pid => `\\\\.\\pipe\\RunnerMutate-${pid}` };
+  mutate: pid => `\\\\.\\pipe\\RunnerMutate-${pid}`, live: pid => `\\\\.\\pipe\\RunnerLive-${pid}` };
 // Linux/macOS: the game runs under Wine/Proton, whose named pipes are invisible to native
 // processes. RunnerEditor.dll then also listens on 127.0.0.1 and publishes
 // RunnerEditor-<pid>-<scope>.json {protocol, pid, scope, port, token} in this directory (see runtime/README.md).
@@ -366,4 +366,60 @@ async function discover() {
       .sort((a, b) => a - b).slice(0, 256).map(pid => ({ pid, pipe: pipeFor(pid) }));
   } finally { clearTimeout(timer); }
 }
-module.exports = { discover, snapshot, inspect, registryDir, registryEntry, session, writeScalar, writeStatus, writeLine };
+function liveField(text) { return mutateField(text); }
+function validateLiveReply(value, pid, request, ops) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 4 || value.pid !== pid || !ops.includes(value.op) ||
+      value.request !== request || typeof value.liveCode !== 'boolean' || !['vm','yyc','unknown'].includes(value.runnerType) ||
+      !Number.isInteger(value.id) || value.id < 0 || typeof value.duplicate !== 'boolean' ||
+      !['applied','rejected','unknown'].includes(value.outcome) || !(value.error === null || boundedText(value.error))) throw new Error('Invalid live-code reply protocol/schema');
+  return value;
+}
+async function liveCommand(runtime, nonce, request, op, target, source, id) {
+  const ref=runtimeRef(runtime);
+  if (!NONCE.test(nonce) || !REQUEST_ID.test(request)) throw new TypeError('Invalid live-code session or request ID');
+  let line;
+  if (op === 'apply') {
+    if (!boundedText(target,256) || !target || !boundedText(source,512)) throw new TypeError('Invalid live-code target or source');
+    line=`apply ${nonce} ${request} ${liveField(target)} ${liveField(source)}\n`;
+  } else if (op === 'revert') {
+    if (!Number.isInteger(id)||id<1) throw new TypeError('Invalid live replacement ID'); line=`revert ${nonce} ${request} ${id}\n`;
+  } else if (op === 'release' || op === 'heartbeat' || op === 'status') line=`${op} ${nonce} ${request}\n`;
+  else throw new TypeError('Invalid live-code operation');
+  // The runner uses a fixed 2 KiB request frame. Bound the encoded form, not merely source text.
+  if(Buffer.byteLength(line)>2048) throw new TypeError('Live-code request is too large');
+  return readFrame(ref,'live',MUTATE_MAX_BYTES,value=>validateLiveReply(value,ref.pid,request,[op]),line);
+}
+async function liveStatus(runtime, nonce, request) {
+  return liveCommand(runtime, nonce, request, 'status');
+}
+async function confirmedLiveCommand(runtime, nonce, request, op, target, source, id) {
+  // Input validation is local and must not be converted into an uncertain runner outcome.
+  if(op === 'apply' && (!boundedText(target,256) || !target || !boundedText(source,512))) throw new TypeError('Invalid live-code target or source');
+  if(op === 'revert' && (!Number.isInteger(id) || id < 1)) throw new TypeError('Invalid live replacement ID');
+  let first, failure;
+  try { first=await liveCommand(runtime,nonce,request,op,target,source,id); }
+  catch(error) { failure=error; }
+  if(first && first.outcome !== 'unknown') return first;
+  try {
+    const status=await liveStatus(runtime,nonce,request);
+    if(status.outcome !== 'unknown') return {...status,op,reconciled:true};
+    if(status.code === 'notFound') return {...status,op,outcome:'rejected',code:'notDelivered',error:'The request never reached the game thread; no live change was made.'};
+  } catch { /* outcome remains unknown */ }
+  const reason=failure?.message || first?.error || 'transport failure';
+  return {protocol:4,pid:runtimeRef(runtime).pid,op,request,outcome:'unknown',code:'transport',duplicate:false,id:0,liveCode:false,runnerType:'unknown',
+    error:`No confirmed result (${reason}). The replacement may or may not have happened; disconnect or restart the runner to restore original code.`};
+}
+async function liveSession(runtime) {
+  const ref = runtimeRef(runtime);
+  return readFrame(ref, 'live', MUTATE_MAX_BYTES, value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 4 || value.pid !== ref.pid || value.op !== 'session' ||
+        !(value.nonce === null || NONCE.test(value.nonce)) || typeof value.liveCode !== 'boolean' ||
+        !['vm', 'yyc', 'unknown'].includes(value.runnerType) || !(value.error === null || boundedText(value.error))) throw new Error('Invalid live-code session protocol/schema');
+    return value;
+  }, 'session\n');
+}
+module.exports = { discover, snapshot, inspect, registryDir, registryEntry, session, writeScalar, writeStatus, writeLine, liveSession,
+  liveApply: (runtime, nonce, request, target, source) => confirmedLiveCommand(runtime, nonce, request, 'apply', target, source),
+  liveRevert: (runtime, nonce, request, id) => confirmedLiveCommand(runtime, nonce, request, 'revert', '', '', id),
+  liveRelease: (runtime, nonce, request) => confirmedLiveCommand(runtime, nonce, request, 'release'),
+  liveHeartbeat: (runtime, nonce, request) => liveCommand(runtime, nonce, request, 'heartbeat') };

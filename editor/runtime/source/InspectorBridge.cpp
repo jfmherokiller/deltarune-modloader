@@ -6,6 +6,7 @@ namespace RunnerEditor {
 std::wstring InspectorPipeName(DWORD pid) { return LR"(\\.\pipe\RunnerInspector-)" + std::to_wstring(pid); }
 std::wstring CheatEnginePipeName(DWORD pid) { return LR"(\\.\pipe\RunnerCE-)" + std::to_wstring(pid); }
 std::wstring MutatePipeName(DWORD pid) { return LR"(\\.\pipe\RunnerMutate-)" + std::to_wstring(pid); }
+std::wstring LivePipeName(DWORD pid) { return LR"(\\.\pipe\RunnerLive-)" + std::to_wstring(pid); }
 InspectJob::InspectJob() : done(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
 InspectJob::~InspectJob() { if (done) CloseHandle(done); }
 struct InspectorBridge::State {
@@ -33,8 +34,8 @@ static PSECURITY_DESCRIPTOR UserSecurity() {
 }
 InspectorBridge::InspectorBridge(bool cheatEngine) : InspectorBridge(cheatEngine ? InspectorChannel::CheatEngine : InspectorChannel::Inspect) {}
 InspectorBridge::InspectorBridge(InspectorChannel channel) : state_(new State) { state_->channel = channel; }
-static size_t RequestLimit(InspectorChannel c) { return c == InspectorChannel::Mutate ? MutateMaxRequest : InspectorMaxRequest; }
-static size_t ResponseLimit(InspectorChannel c) { return c == InspectorChannel::Mutate ? MutateMaxResponse : InspectorMaxResponse + 4; }
+static size_t RequestLimit(InspectorChannel c) { return c == InspectorChannel::Live ? LiveMaxRequest : c == InspectorChannel::Mutate ? MutateMaxRequest : InspectorMaxRequest; }
+static size_t ResponseLimit(InspectorChannel c) { return c == InspectorChannel::Live ? LiveMaxResponse : c == InspectorChannel::Mutate ? MutateMaxResponse : InspectorMaxResponse + 4; }
 InspectorBridge::~InspectorBridge() { if (Stop()) delete state_; }
 bool InspectorBridge::Start() {
     auto& s = *state_;
@@ -43,7 +44,7 @@ bool InspectorBridge::Start() {
     SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
     s.stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     s.ioEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    const auto name = s.channel == InspectorChannel::Mutate ? MutatePipeName : s.channel == InspectorChannel::CheatEngine ? CheatEnginePipeName : InspectorPipeName;
+    const auto name = s.channel == InspectorChannel::Live ? LivePipeName : s.channel == InspectorChannel::Mutate ? MutatePipeName : s.channel == InspectorChannel::CheatEngine ? CheatEnginePipeName : InspectorPipeName;
     s.pipe = CreateNamedPipeW(name(GetCurrentProcessId()).c_str(),
         PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
@@ -100,21 +101,20 @@ static bool CompleteIO(HANDLE pipe, HANDLE stop, OVERLAPPED& op, DWORD timeout, 
 }
 // Reads exactly one newline-terminated line of at most `limit` bytes; anything after it fails.
 static bool ReadLine(HANDLE pipe, HANDLE stop, HANDLE event, size_t limit, std::string& result) {
-    char bytes[MutateMaxRequest + 1]{};
-    static_assert(MutateMaxRequest >= InspectorMaxRequest);
-    const size_t capacity = (limit < MutateMaxRequest ? limit : MutateMaxRequest) + 1;
+    std::vector<char> bytes(limit + 1);
+    const size_t capacity = limit + 1;
     size_t used = 0;
     const auto end = GetTickCount64() + 250;
     while (used < capacity && GetTickCount64() < end) {
         ResetEvent(event); OVERLAPPED op{}; op.hEvent = event; DWORD n = 0;
-        bool ok = ReadFile(pipe, bytes + used, static_cast<DWORD>(capacity - used), &n, &op) != FALSE;
+        bool ok = ReadFile(pipe, bytes.data() + used, static_cast<DWORD>(capacity - used), &n, &op) != FALSE;
         if (!ok && GetLastError() == ERROR_IO_PENDING) {
             const auto now = GetTickCount64();
             ok = CompleteIO(pipe, stop, op, now < end ? static_cast<DWORD>(end-now) : 0, n);
         }
         if (!ok || !n) return false;
         used += n;
-        std::string_view line(bytes,used);
+        std::string_view line(bytes.data(),used);
         if (line.find('\n') != std::string_view::npos) {
             DWORD extra = 0;
             if (!PeekNamedPipe(pipe,nullptr,0,nullptr,&extra,nullptr) || extra) return false;
@@ -149,12 +149,13 @@ unsigned __stdcall InspectorBridge::Worker(void* context) {
                 DisconnectNamedPipe(s.pipe); continue;
             }
             const bool mutate = s.channel == InspectorChannel::Mutate;
+            const bool live = s.channel == InspectorChannel::Live;
             std::string line;
             InspectRequest request;
             auto job = std::make_shared<InspectJob>();
             // Malformed lines never reach the game thread: the pipe is simply disconnected.
             if (!ReadLine(s.pipe,s.stop,s.ioEvent,RequestLimit(s.channel),line) ||
-                !(mutate ? ParseMutateRequest(line, job->mutate) : ParseInspectRequest(line, request))) { DisconnectNamedPipe(s.pipe); continue; }
+                !(live ? ParseLiveRequest(line, job->live) : mutate ? ParseMutateRequest(line, job->mutate) : ParseInspectRequest(line, request))) { DisconnectNamedPipe(s.pipe); continue; }
             request.addresses = s.channel == InspectorChannel::CheatEngine;
             job->request = request; job->deadline = GetTickCount64() + 650;
             bool queued = false;
@@ -181,12 +182,13 @@ unsigned __stdcall InspectorBridge::Worker(void* context) {
                 if (mutate) mutateReply = ready ? std::move(job->mutateReply) : (neverDispatched
                     ? TransportReply(job->mutate, MutateOutcome::Rejected, "expired", "Request expired before the game thread took it; nothing was written")
                     : TransportReply(job->mutate, MutateOutcome::Unknown, "timeout", "The game thread took the request but did not answer in time; query its status"));
+                if (live) mutateReply = ready ? std::move(job->mutateReply) : EncodeLiveResponse(LiveResponse{LiveOp::Status, GetCurrentProcessId(), {}, job->live.requestId, "Live request outcome unknown; reconnect and inspect the game", "timeout", "unknown", false, false, true, false, 0, EpochMilliseconds()});
                 AcquireSRWLockExclusive(&s.lock);
                 if (s.pending == job && job->stage.load() != InspectJob::Dispatched) s.pending.reset();
                 ReleaseSRWLockExclusive(&s.lock);
             }
             if (connectedPeer && WaitForSingleObject(s.stop,0) == WAIT_TIMEOUT) {
-                auto json = mutate ? std::move(mutateReply) : EncodeInspectResponse(response,GetTickCount64());
+                auto json = (mutate || live) ? std::move(mutateReply) : EncodeInspectResponse(response,GetTickCount64());
                 if (s.channel == InspectorChannel::CheatEngine) { // CE pipe objects read fixed sizes: uint32 LE length, then JSON
                     const auto length = static_cast<uint32_t>(json.size());
                     json.insert(0, reinterpret_cast<const char*>(&length), sizeof(length));

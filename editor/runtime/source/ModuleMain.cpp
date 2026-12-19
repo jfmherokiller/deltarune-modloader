@@ -10,6 +10,8 @@
 #include "InspectorBridge.hpp"
 #include "InspectorSampler.hpp"
 #include "ScalarWriter.hpp"
+#include "LiveCode.hpp"
+#include "../../../modloader/include/gml_runtime.hpp"
 #include "../../../modloader/yyc_interop/include/script_hooks.hpp"
 #include <bcrypt.h>
 #include <atomic>
@@ -26,7 +28,9 @@ static InspectorBridge* g_Inspector = nullptr;
 static InspectorBridge* g_CheatEngine = nullptr; // RunnerCE-<pid>: same sampler, RValue addresses for CE
 static TcpRelay* g_Relay = nullptr; // Wine/Proton only: loopback relay for native Linux editors
 static InspectorBridge* g_Mutate = nullptr; // RunnerMutate-<pid>: Tier B scalar writes
+static InspectorBridge* g_Live = nullptr;   // RunnerLive-<pid>: authorized live GML replacement
 static ScalarWriter* g_Writer = nullptr;    // game-thread only after registration
+static LiveCodeWriter* g_LiveWriter = nullptr;
 static bool g_MutateStarted = false;
 static bool g_InspectorStarted = false; // fixed before callback registration
 static bool g_CheatEngineStarted = false;
@@ -65,6 +69,9 @@ static void Sample() {
     }
     sample.runnerType = g_RunnerType;
     sample.writeScalars = g_MutateStarted && ScalarBackendFor(g_RunnerType) != nullptr;
+    // Do not advertise until this exact runner can link code and its in-process compiler is ready.
+    std::string liveError;
+    sample.liveCode = g_Live && g_LiveWriter && gmlrt::CompilerState() == gmlrt::CompilerReady && gmlrt::Ready(liveError);
     sample.events = g_Events.load(std::memory_order_relaxed);
     RValue room, name;
     if (AurieSuccess(g_Yytk->GetBuiltin("room", nullptr, NULL_INDEX, room)) &&
@@ -90,6 +97,7 @@ static bool SampleProtected() {
 }
 static void Serve(InspectorBridge* bridge);
 static void ServeMutations();
+static void ServeLive();
 static void CodeCallback(FWCodeEvent&) {
     if (g_Stopping.load(std::memory_order_acquire) || g_InCallback) return;
     const DWORD current = GetCurrentThreadId();
@@ -116,6 +124,8 @@ static void CodeCallback(FWCodeEvent&) {
     if (g_InspectorStarted) Serve(g_Inspector);
     if (g_CheatEngineStarted) Serve(g_CheatEngine);
     if (g_MutateStarted) ServeMutations();
+    if (g_LiveWriter) g_LiveWriter->ExpireLease(now);
+    if (g_Live) ServeLive();
     g_InCallback = false;
     g_ActiveCallbacks.fetch_sub(1);
 }
@@ -149,6 +159,12 @@ static void ServeMutations() {
         catch (...) { job->stage.store(InspectJob::Expired); SetEvent(job->done); }
     }
 }
+static void ServeLive() {
+    if (auto job = g_Live->Take()) {
+        try { g_Live->Complete(job, EncodeLiveResponse(g_LiveWriter->Handle(g_Yytk, g_RunnerType, job->live))); }
+        catch (...) { job->stage.store(InspectJob::Expired); SetEvent(job->done); }
+    }
+}
 static bool RandomNonce(std::string& nonce) {
     unsigned char random[MutateNonceHex / 2]{};
     if (BCryptGenRandom(nullptr, random, sizeof(random), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return false;
@@ -171,6 +187,8 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
     // behind GmScriptHooks, including its VM/YYC differences and opt-in cost. An older
     // owner still permits the read-only bridge, but cannot advertise any script counts.
     if (!AurieSuccess(gm::Init(Module, g_Yytk))) return AURIE_MODULE_DEPENDENCY_NOT_RESOLVED;
+    // Attach to the process-wide compiler/replacement runtime; another plugin may already own it.
+    if (!AurieSuccess(gmlrt::Init(Module, g_Yytk))) return AURIE_MODULE_DEPENDENCY_NOT_RESOLVED;
     gm::EnableCallCounting();
     // Framework interface lookup/registration occur in Aurie's init context. All
     // runner data reads, RValue construction/destruction and conversions are callback-only.
@@ -195,6 +213,10 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
                 g_Writer = new ScalarWriter(nonce);
                 g_Mutate = new InspectorBridge(InspectorChannel::Mutate);
                 g_MutateStarted = g_Mutate->Start();
+                g_LiveWriter = new LiveCodeWriter(nonce);
+                g_Live = new InspectorBridge(InspectorChannel::Live);
+                if (!g_Live->Start()) { delete g_Live; g_Live = nullptr; }
+                if (!g_MutateStarted) { delete g_Mutate; g_Mutate = nullptr; }
             }
         } catch (...) { g_MutateStarted = false; }
     }
@@ -215,7 +237,7 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
         catch (...) { g_Relay = nullptr; }
     }
     const auto status = g_Yytk->CreateCallback(Module, EVENT_OBJECT_CALL, CodeCallback, 0);
-    if (!AurieSuccess(status)) { if (g_Relay) g_Relay->Stop(); if (g_Mutate) g_Mutate->Stop(); if (g_CheatEngine) g_CheatEngine->Stop(); if (g_Inspector) g_Inspector->Stop(); g_Bridge->Stop(); return status; }
+    if (!AurieSuccess(status)) { if (g_Relay) g_Relay->Stop(); if (g_Live) g_Live->Stop(); if (g_Mutate) g_Mutate->Stop(); if (g_CheatEngine) g_CheatEngine->Stop(); if (g_Inspector) g_Inspector->Stop(); g_Bridge->Stop(); return status; }
     g_Stopping.store(false, std::memory_order_release);
     return AURIE_SUCCESS;
 }
@@ -228,6 +250,8 @@ EXPORTED AurieStatus ModuleUnload(IN AurieModule* Module, IN const fs::path& Mod
     // A parked/in-flight game callback cannot be forcibly joined: retain the pinned
     // code and cache instead. Worker Stop is independently bounded and cancellable.
     if (g_Relay) g_Relay->Stop(); // pipe client: stop before the pipe servers
+    if (g_LiveWriter && g_GameThread.load() == GetCurrentThreadId()) g_LiveWriter->RevertAll();
+    if (g_Live) g_Live->Stop();
     if (g_Mutate) g_Mutate->Stop();
     if (g_CheatEngine) g_CheatEngine->Stop();
     if (g_Inspector) g_Inspector->Stop();

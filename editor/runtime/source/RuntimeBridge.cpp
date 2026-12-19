@@ -115,7 +115,7 @@ static std::string Encode(const Snapshot& value) {
         ",\"sampledAt\":" + std::to_string(value.sampledAt) +
         ",\"ageMs\":" + std::to_string(age) +
         ",\"runnerType\":\"" + std::string(value.runnerType == RunnerType::VM ? "vm" :
-            value.runnerType == RunnerType::YYC ? "yyc" : "unknown") + "\",\"scripts\":" + scripts + ",\"capabilities\":{\"inspect\":true,\"liveCode\":false,\"liveAssets\":false" +
+            value.runnerType == RunnerType::YYC ? "yyc" : "unknown") + "\",\"scripts\":" + scripts + ",\"capabilities\":{\"inspect\":true,\"liveCode\":" + (value.liveCode ? "true" : "false") + ",\"liveAssets\":false" +
         (value.inspectVariables ? ",\"inspectVariables\":true" : "") +
         (value.writeScalars ? ",\"writeScalars\":true,\"writeBuiltins\":true" : "") + "}}\n";
     return json.size() <= MaxMessageBytes ? json : std::string{};

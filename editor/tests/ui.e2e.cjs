@@ -12,7 +12,7 @@ const launch = async options => electron.launch({ executablePath: await electron
 
 // Both endpoints are synthetic fixtures; no game is installed or launched.
 async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine prefix (relay registry) identity
-  const state = { room:'SYNTHETIC_fixture_room', revision:1, error:null, delay:0, capability:true, commands:[], sockets:new Set(), held:null, globalCount:66, pageSize:{globals:64,instances:64,instance:64} };
+  const state = { room:'SYNTHETIC_fixture_room', revision:1, error:null, delay:0, capability:true, liveCode:false, commands:[], liveCommands:[], sockets:new Set(), held:null, globalCount:66, pageSize:{globals:64,instances:64,instance:64} };
   const field = (name,type,value,source='dynamic') => ({name,type,value,source,readOnly:true});
   const globals = () => [
     field('fixture_revision','int32',String(state.revision)),
@@ -23,7 +23,7 @@ async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine p
   const telemetry = net.createServer(socket => socket.end(JSON.stringify({
     protocol:1,pid,room:state.room,events:12,ageMs:0,sampledAt:Date.now(),runnerType:'unknown',
     scripts:[{name:'gml_Script_fixture_hot',calls:state.revision,address:0},{name:'gml_Script_fixture_cold',calls:1,address:4660}],
-    capabilities:{inspect:true,inspectVariables:state.capability,liveCode:false,liveAssets:false}
+    capabilities:{inspect:true,inspectVariables:state.capability,liveCode:state.liveCode,liveAssets:false}
   })+'\n'));
   const inspector = net.createServer(socket => {
     state.sockets.add(socket); socket.on('close',()=>state.sockets.delete(socket)); socket.on('error',()=>{});
@@ -48,14 +48,23 @@ async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine p
       else if(state.delay) setTimeout(reply,state.delay); else reply();
     });
   });
+  const live = net.createServer(socket => {
+    socket.on('error',()=>{});
+    let line=''; socket.on('data', bytes => {
+      line += bytes.toString('utf8'); if(!line.includes('\n')) return;
+      const [op, nonce, request] = line.trim().split(' '); state.liveCommands.push(line);
+      const base={protocol:4,pid,op,request:request ?? null,id:op==='apply'?17:0,liveCode:state.liveCode,runnerType:'vm',outcome:'applied',duplicate:false,error:null};
+      socket.end(JSON.stringify(op==='session' ? {...base,request:null,nonce:'a'.repeat(32)} : base)+'\n');
+    });
+  });
   const stop=server=>new Promise(resolve=>server.listening ? server.close(resolve) : resolve());
   await listenChannel(telemetry,'snapshot',pid,scope);
-  try { await listenChannel(inspector,'inspect',pid,scope); } catch(error) { await stop(telemetry); throw error; }
+  try { await listenChannel(inspector,'inspect',pid,scope); await listenChannel(live,'live',pid,scope); } catch(error) { await stop(telemetry); await stop(inspector); throw error; }
   return {pid,state,stopTelemetry:()=>stop(telemetry),holdNext(command) {
     const hold={command,release:null}; hold.received=new Promise(resolve=>{hold.resolve=resolve;}); state.held=hold; return hold;
   },async close() {
     for(const socket of state.sockets) socket.destroy();
-    await Promise.all([stop(telemetry),stop(inspector)]);
+    await Promise.all([stop(telemetry),stop(inspector),stop(live)]);
   }};
 }
 async function launchFixture(args=[]) {
@@ -351,6 +360,31 @@ test('desktop starts with an honest disconnected state and local-only renderer',
     if (app) await app.close();
     await fs.rm(profile, { recursive: true, force: true });
   }
+});
+
+test('Apply live authorizes, applies the active event buffer, and reverts without saving it', {timeout:30000}, async()=>{
+  const root=await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(),'runner-live-ui-'));
+  const relative='code/gml_Object_obj_fixture_Step_0.gml';
+  await fs.mkdir(path.join(root,'code')); await fs.writeFile(path.join(root,relative),'value = 1;\n');
+  const fixture=await syntheticInspector(); fixture.state.liveCode=true; let ui;
+  try {
+    ui=await launchFixture([`--workspace=${root}`]); const {page}=ui;
+    await page.locator(`[data-path="${relative}"]`).click();
+    await connectFixture(page,fixture.pid);
+    await page.waitForFunction(()=>!document.querySelector('#apply').disabled);
+    await page.evaluate(()=>ace.edit('code-editor').setValue('value = 2;\n',-1));
+    page.once('dialog',dialog=>dialog.accept());
+    await page.getByRole('button',{name:'Apply live',exact:true}).click();
+    await page.waitForTimeout(500);
+    assert.match(await page.locator('#log').innerText(),/Applied live:/);
+    assert.match(fixture.state.liveCommands.join(''),/^session\napply a{32} /);
+    assert.equal(await fs.readFile(path.join(root,relative),'utf8'),'value = 1;\n');
+    await page.getByRole('button',{name:'Revert live',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#log').textContent.includes('Reverted live replacement.'));
+    assert.match(fixture.state.liveCommands.join(''),/revert a{32} /);
+    await page.getByRole('button',{name:'Disconnect',exact:true}).click();
+    await page.waitForTimeout(200);
+  } finally { if(ui) await ui.close(); await fixture.close(); await fs.rm(root,{recursive:true,force:true}); }
 });
 
 test('edit a real loose event, save it, search it, and preview a sprite', { timeout: 90000 }, async () => {

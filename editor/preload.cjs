@@ -11,5 +11,10 @@ contextBridge.exposeInMainWorld('editorAPI', {
   inspect: (pid, query) => ipcRenderer.invoke('runtime:inspect', pid, query),
   authorizeWrites: pid => ipcRenderer.invoke('runtime:authorizeWrites', pid),
   revokeWrites: pid => ipcRenderer.invoke('runtime:revokeWrites', pid),
-  write: (pid, field) => ipcRenderer.invoke('runtime:write', pid, field)
+  write: (pid, field) => ipcRenderer.invoke('runtime:write', pid, field),
+  authorizeLiveCode: pid => ipcRenderer.invoke('runtime:authorizeLiveCode', pid),
+  applyLiveCode: (pid, target, source) => ipcRenderer.invoke('runtime:applyLiveCode', pid, target, source),
+  revertLiveCode: (pid, id) => ipcRenderer.invoke('runtime:revertLiveCode', pid, id),
+  heartbeatLiveCode: pid => ipcRenderer.invoke('runtime:heartbeatLiveCode', pid),
+  releaseLiveCode: pid => ipcRenderer.invoke('runtime:releaseLiveCode', pid)
 });

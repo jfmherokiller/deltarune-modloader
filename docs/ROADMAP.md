@@ -342,7 +342,10 @@ BepInEx sits on top of its runtime libraries.
     (Apply live for GML) after t_23fb48ec (task 46), t_f4284c4a (task 42, done: the backend is
     `gmlrt::ApplyLive`/`RevertLive`), t_ef468a92 (task 43),
     t_122b9bb5 (task 44, done: names from the running game) and t_33d62c8a (Tier B writes);
-    t_d740db12 for sprites/sounds (liveAssets).
+    t_d740db12 for sprites/sounds (liveAssets). **Implementation is in place pending the required
+    separate DELTARUNE VM and Dwarf Eats Mountain YYC acceptance runs:** `RunnerLive-<pid>` uses a
+    session nonce and the shared GmlRuntime, advertises `liveCode` only after compiler/linker readiness,
+    and Runner Studio exposes Apply/Revert without writing loose files.
 17. **[feature] M: arrays/structs, watches, freezes** (inspector tiers C/D).
 18. **[bug] S: unload safety.** The pipe workers are pinned until exit because YYToolkit's callback
     vector had no dispatch/removal synchronization (YYToolkit task 21). Task 21 is now fixed:

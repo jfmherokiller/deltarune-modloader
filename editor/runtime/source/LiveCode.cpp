@@ -1,0 +1,72 @@
+#include "LiveCode.hpp"
+#include <gml_runtime.hpp>
+#include <YYToolkit/YYTK_Shared.hpp>
+#include <algorithm>
+#include <charconv>
+namespace RunnerEditor {
+namespace {
+bool Hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
+bool Nonce(std::string_view s) { return s.size() == LiveNonceHex && std::all_of(s.begin(), s.end(), Hex); }
+bool Id(std::string_view s) { return !s.empty() && s.size() <= 64 && std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum((unsigned char)c) || c == '-'; }); }
+bool Field(std::string_view token, std::string& out, size_t max) {
+    if (token.size() < 1 || token[0] != '=') return false;
+    out.clear(); out.reserve(token.size() - 1);
+    for (size_t i = 1; i < token.size(); ++i) {
+        if (token[i] == '%') {
+            if (i + 2 >= token.size()) return false;
+            const auto hex = [](char c) -> int { if(c>='0'&&c<='9') return c-'0'; if(c>='A'&&c<='F') return c-'A'+10; if(c>='a'&&c<='f') return c-'a'+10; return -1; };
+            int hi=hex(token[i+1]), lo=hex(token[i+2]); if(hi<0||lo<0) return false;
+            char c=static_cast<char>(hi*16+lo); if (!c) return false; out += c; i += 2;
+        } else if ((token[i]>='A'&&token[i]<='Z')||(token[i]>='a'&&token[i]<='z')||(token[i]>='0'&&token[i]<='9')||token[i]=='.'||token[i]=='_'||token[i]=='~'||token[i]=='-') out += token[i];
+        else return false;
+        if (out.size() > max) return false;
+    }
+    return true;
+}
+bool Token(std::string_view& line, std::string_view& out) { if(line.empty()) return false; auto n=line.find(' '); out=line.substr(0,n); line=n==std::string_view::npos?std::string_view{}:line.substr(n+1); return !out.empty() && (n==std::string_view::npos||!line.empty()); }
+bool Same(std::string_view a, std::string_view b) { if(a.size()!=b.size()||a.empty()) return false; unsigned char d=0; for(size_t i=0;i<a.size();++i)d|=a[i]^b[i];return !d; }
+std::string Json(std::string_view s) { std::string r="\""; for(unsigned char c:s) { if(c=='"')r+="\\\""; else if(c=='\\')r+="\\\\"; else if(c=='\n')r+="\\n"; else if(c=='\r')r+="\\r"; else if(c=='\t')r+="\\t"; else if(c<32) r+="?"; else r+=char(c); } return r+'"'; }
+const char* Op(LiveOp o) { return o==LiveOp::Session?"session":o==LiveOp::Apply?"apply":o==LiveOp::Revert?"revert":o==LiveOp::Release?"release":o==LiveOp::Heartbeat?"heartbeat":"status"; }
+}
+bool ParseLiveRequest(std::string_view line, LiveRequest& out) {
+    if(line.empty()||line.size()>LiveMaxRequest||line.back()!='\n'||line.find_first_of("\r\t")!=std::string_view::npos) return false;
+    line.remove_suffix(1); LiveRequest q; std::string_view op;
+    if(!Token(line,op))return false;
+    if(op=="session") { if(!line.empty())return false; q.op=LiveOp::Session; out=std::move(q);return true; }
+    std::string_view nonce,id; if(!Token(line,nonce)||!Token(line,id)||!Nonce(nonce)||!Id(id))return false;
+    q.nonce=nonce;q.requestId=id;
+    if(op=="release" || op=="heartbeat" || op=="status") {if(!line.empty())return false;q.op=op=="release"?LiveOp::Release:op=="heartbeat"?LiveOp::Heartbeat:LiveOp::Status;out=std::move(q);return true;}
+    if(op=="revert") { std::string_view n; if(!Token(line,n)||!line.empty())return false; int x=0; auto r=std::from_chars(n.data(),n.data()+n.size(),x);if(r.ec!=std::errc{}||r.ptr!=n.data()+n.size()||x<1)return false;q.op=LiveOp::Revert;q.id=x;out=std::move(q);return true; }
+    if(op!="apply")return false; std::string_view target,source;
+    if(!Token(line,target)||!Token(line,source)||!line.empty()||!Field(target,q.target,256)||!Field(source,q.source,LiveSourceMax)||q.target.empty())return false;
+    q.op=LiveOp::Apply;out=std::move(q);return true;
+}
+std::string EncodeLiveResponse(const LiveResponse& r) {
+    std::string json="{\"protocol\":4,\"pid\":"+std::to_string(r.pid)+",\"op\":\""+Op(r.op)+"\",\"runnerType\":"+Json(r.runnerType)+
+      ",\"liveCode\":"+(r.liveCode?"true":"false")+",\"request\":"+(r.requestId.empty()?"null":Json(r.requestId));
+    if(r.op==LiveOp::Session) json+=",\"nonce\":"+(r.nonce.empty()?"null":Json(r.nonce));
+    else json+=",\"id\":"+std::to_string(r.id)+",\"outcome\":"+Json(r.unknown?"unknown":r.applied?"applied":"rejected")+",\"duplicate\":"+(r.duplicate?"true":"false")+",\"code\":"+(r.code.empty()?"null":Json(r.code));
+    json+=",\"sampledAt\":"+std::to_string(r.sampledAt)+",\"error\":"+(r.error.empty()?"null":Json(r.error))+"}\n";
+    return json.size()<=LiveMaxResponse?json:std::string{};
+}
+const LiveResponse* LiveCodeWriter::Find(const std::string& id) const { for(auto& r:recent_)if(!r.requestId.empty()&&r.requestId==id)return &r;return nullptr; }
+void LiveCodeWriter::Remember(const LiveResponse& r) { if(!r.requestId.empty()) {recent_[next_]=r;next_=(next_+1)%recent_.size();} }
+void LiveCodeWriter::RevertAll() { for(size_t i=replacementCount_;i;--i) {std::string err;gmlrt::RevertLive(replacements_[i-1],err);} replacementCount_=0; leaseHeartbeat_=0; }
+void LiveCodeWriter::ExpireLease(uint64_t now) { if(replacementCount_ && leaseHeartbeat_ && now - leaseHeartbeat_ >= LiveLeaseMilliseconds) RevertAll(); }
+LiveResponse LiveCodeWriter::Handle(YYTK::YYTKInterface*, RunnerType runner, const LiveRequest& q) {
+    LiveResponse r; r.op=q.op;r.pid=GetCurrentProcessId();r.requestId=q.requestId;r.sampledAt=EpochMilliseconds();r.runnerType=runner==RunnerType::VM?"vm":runner==RunnerType::YYC?"yyc":"unknown";
+    std::string ready; r.liveCode=gmlrt::CompilerState()==gmlrt::CompilerReady && gmlrt::Ready(ready);
+    if(q.op==LiveOp::Session) { r.nonce=nonce_; if(!r.liveCode)r.error=ready.empty()?"In-game compiler is still starting or unavailable":ready; return r; }
+    if(!Same(q.nonce,nonce_)){r.code="session";r.error="Session nonce does not match this process; reconnect";return r;}
+    if(q.op==LiveOp::Status) { if(const auto* old=Find(q.requestId)){r=*old;r.op=LiveOp::Status;r.duplicate=true;return r;} r.code="notFound";r.unknown=true;r.error="No result is recorded for this request";return r; }
+    if(const auto* old=Find(q.requestId)){r=*old;r.duplicate=true;return r;}
+    if(!r.liveCode){r.code="unavailable";r.error=ready.empty()?"Live code is unavailable":ready;Remember(r);return r;}
+    if(q.op==LiveOp::Heartbeat){leaseHeartbeat_=GetTickCount64();r.applied=true;Remember(r);return r;}
+    if(q.op==LiveOp::Release){RevertAll();r.applied=true;Remember(r);return r;}
+    std::string err;
+    if(q.op==LiveOp::Revert){r.id=q.id;r.applied=gmlrt::RevertLive(q.id,err);}
+    else {r.id=gmlrt::ApplyLive(q.target,q.source,err);r.applied=r.id>0;if(r.applied&&replacementCount_<replacements_.size()) {replacements_[replacementCount_++]=r.id;leaseHeartbeat_=GetTickCount64();}}
+    if(!r.applied){r.code=q.op==LiveOp::Apply?"apply":"revert";r.error=err.empty()?"Live replacement failed":err;}
+    Remember(r);return r;
+}
+}

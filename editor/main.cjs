@@ -90,6 +90,30 @@ app.whenReady().then(async () => {
     if (result.code === 'session') writeSessions.delete(key); // the process restarted or the PID was reused
     return result;
   });
+  const liveSessions = new Map();
+  handle('runtime:authorizeLiveCode', async runtime => {
+    const key=runtimeKey(runtime), result=await require('./lib/runtime.cjs').liveSession(runtime);
+    if(!result.liveCode || !result.nonce) throw new Error(result.error || 'This runner cannot apply live code');
+    liveSessions.set(key,result.nonce); return {runnerType:result.runnerType};
+  });
+  handle('runtime:applyLiveCode', async (runtime,target,source) => {
+    const nonce=liveSessions.get(runtimeKey(runtime)); if(!nonce) throw new Error('Live code is not enabled for this process.');
+    return require('./lib/runtime.cjs').liveApply(runtime,nonce,require('node:crypto').randomUUID(),target,source);
+  });
+  handle('runtime:revertLiveCode', async (runtime,id) => {
+    const nonce=liveSessions.get(runtimeKey(runtime)); if(!nonce) throw new Error('Live code is not enabled for this process.');
+    return require('./lib/runtime.cjs').liveRevert(runtime,nonce,require('node:crypto').randomUUID(),id);
+  });
+  handle('runtime:heartbeatLiveCode', async runtime => {
+    const key=runtimeKey(runtime), nonce=liveSessions.get(key); if(!nonce) throw new Error('Live code is not enabled for this process.');
+    const result=await require('./lib/runtime.cjs').liveHeartbeat(runtime,nonce,require('node:crypto').randomUUID());
+    if(result.code === 'session') liveSessions.delete(key);
+    return result;
+  });
+  handle('runtime:releaseLiveCode', async runtime => {
+    const key=runtimeKey(runtime), nonce=liveSessions.get(key); liveSessions.delete(key);
+    if(!nonce) return true; await require('./lib/runtime.cjs').liveRelease(runtime,nonce,require('node:crypto').randomUUID()); return true;
+  });
   await window.loadURL(documentUrl);
 });
 app.on('window-all-closed', () => app.quit());

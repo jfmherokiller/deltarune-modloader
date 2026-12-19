@@ -393,6 +393,18 @@ Edge cases:
 - While writes are enabled, the Runtime panel still says "Mode: Read-only inspection" and the
   workspace header says "Runtime · read-only".
 
+## Tier E: live GML replacement (ROADMAP 16)
+
+`RunnerLive-<pid>` is a separate, user-only pipe and relay channel. Its session nonce is obtained
+only after the bridge reports `liveCode:true`, which requires both a runner capable of linking code
+and a ready in-game compiler. It accepts only an existing script or `gml_*` code-entry target plus a
+bounded GML body; there is no arbitrary native/eval endpoint. Apply compiles through the shared
+`GmlRuntime`, then calls `ApplyLive`; Revert calls `RevertLive`. A release on disconnect reverts all
+replacements made by that connection; additionally, an applied replacement has a five-second lease
+renewed by the renderer once per second, so a renderer crash or lost relay reverts it without
+trusting a reconnect. Reconnect never restores a replacement. Timeouts are reconciled by request
+ID/status and are never replayed. `liveAssets` remains false.
+
 ## Combined Scripts + Tier B session (ROADMAP 64)
 
 **Pass, 2026-12-17 (`t_6c973dc4`):** DELTARUNE Chapter 2 under Proton (VM) ran the post-task-15

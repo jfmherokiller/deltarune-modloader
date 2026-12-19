@@ -17,14 +17,14 @@ if [[ "${1:-}" == test ]]; then
         trap 'rm -rf "$RUNNER_STUDIO_RUNTIME_DIR"' EXIT
     fi
     run() { echo "== $1"; WINEDEBUG=-all "$WINE" "build/$1"; }
-    "${CXX[@]}" /std:c++20 tests/native.cpp source/RuntimeBridge.cpp source/TcpRelay.cpp source/InspectorBridge.cpp \
+    "${CXX[@]}" /std:c++20 tests/native.cpp source/RuntimeBridge.cpp source/TcpRelay.cpp source/InspectorBridge.cpp tests/livecode-stub.cpp \
         source/InspectorProtocol.cpp source/ScalarWrite.cpp source/InspectorValue.cpp /Fe:build/native-tests.exe /link "${LINKCOMMON[@]}" "${LIBS[@]}"
     run native-tests.exe
     "${CXX[@]}" /std:c++20 tests/inspector.cpp source/InspectorProtocol.cpp source/InspectorValue.cpp \
         /Fe:build/inspector-tests.exe /link "${LINKCOMMON[@]}"
     run inspector-tests.exe
-    "${CXX[@]}" /std:c++20 tests/inspector-transport.cpp source/InspectorBridge.cpp source/InspectorProtocol.cpp \
-        source/ScalarWrite.cpp source/InspectorValue.cpp source/RuntimeBridge.cpp source/TcpRelay.cpp /Fe:build/inspector-transport-tests.exe /link "${LINKCOMMON[@]}" "${LIBS[@]}"
+    "${CXX[@]}" /std:c++20 tests/inspector-transport.cpp source/InspectorBridge.cpp tests/livecode-stub.cpp \
+        source/InspectorProtocol.cpp source/ScalarWrite.cpp source/InspectorValue.cpp source/RuntimeBridge.cpp source/TcpRelay.cpp /Fe:build/inspector-transport-tests.exe /link "${LINKCOMMON[@]}" "${LIBS[@]}"
     run inspector-transport-tests.exe
     "${CXX[@]}" /std:c++20 /I tests/fake tests/inspector-sampler.cpp source/InspectorSampler.cpp source/InspectorValue.cpp \
         source/InspectorProtocol.cpp source/ScalarWrite.cpp source/RuntimeBridge.cpp /Fe:build/inspector-sampler-tests.exe /link "${LINKCOMMON[@]}" advapi32.lib
@@ -44,7 +44,8 @@ cp "$YY/include/FunctionWrapper/FunctionWrapper.hpp" build/include/FunctionWrapp
 git -C ../../external/YYToolkit rev-parse HEAD > build/YYTK_SOURCE_COMMIT.txt
 "${CXX[@]}" /std:c++latest /LD /DNDEBUG /DYYTK_DEFINE_INTERNAL=0 /I build/include /I ../../modloader/yyc_interop/include /I ../../modloader/include \
     source/ModuleMain.cpp source/RuntimeBridge.cpp source/InspectorBridge.cpp source/InspectorProtocol.cpp \
-    source/InspectorValue.cpp source/InspectorSampler.cpp source/ScalarWrite.cpp source/ScalarWriter.cpp source/TcpRelay.cpp build/include/YYToolkit/YYTK_Shared_Types.cpp \
+    source/InspectorValue.cpp source/InspectorSampler.cpp source/ScalarWrite.cpp source/ScalarWriter.cpp source/LiveCode.cpp source/TcpRelay.cpp \
+    ../../modloader/gml_runtime/source/GmlRuntime.cpp ../../modloader/gml_runtime/source/ClrHost.cpp build/include/YYToolkit/YYTK_Shared_Types.cpp \
     /link "${LINKCOMMON[@]}" /OUT:build/RunnerEditor.dll /IMPLIB:build/RunnerEditor.lib /PDB:build/RunnerEditor.pdb \
     /DEBUG /INCREMENTAL:NO "${LIBS[@]}"
 echo "Built editor/runtime/build/RunnerEditor.dll - NOT INSTALLED"

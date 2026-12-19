@@ -2,15 +2,17 @@
 #include "RuntimeBridge.hpp"
 #include "InspectorProtocol.hpp"
 #include "ScalarWrite.hpp"
+#include "LiveCode.hpp"
 #include <atomic>
 #include <memory>
 namespace RunnerEditor {
 std::wstring InspectorPipeName(DWORD pid);
 std::wstring CheatEnginePipeName(DWORD pid); // address-bearing, length-prefixed frames
 std::wstring MutatePipeName(DWORD pid);      // Tier B scalar writes (ROADMAP 13)
+std::wstring LivePipeName(DWORD pid);        // Tier E live GML replacement (ROADMAP 16)
 // Inspect: read-only pages. CheatEngine: same pages with addresses. Mutate: write/session/status
 // lines (ScalarWrite.hpp); the job carries a parsed MutateRequest and an encoded reply.
-enum class InspectorChannel { Inspect, CheatEngine, Mutate };
+enum class InspectorChannel { Inspect, CheatEngine, Mutate, Live };
 struct InspectJob {
     enum Stage { Queued, Dispatched, Ready, Expired };
     InspectRequest request;
@@ -19,6 +21,8 @@ struct InspectJob {
     InspectResponse response;
     MutateRequest mutate;     // Mutate channel only
     std::string mutateReply;  // Mutate channel only: EncodeMutateResponse output
+    LiveRequest live;         // Live channel only
+    std::string liveReply;    // Live channel only: EncodeLiveResponse output
     HANDLE done = nullptr;
     InspectJob();
     ~InspectJob();
@@ -35,7 +39,7 @@ public:
     bool Stop();
     std::shared_ptr<InspectJob> Take(); // game-thread, non-blocking, expiry recheck
     void Complete(const std::shared_ptr<InspectJob>& job, InspectResponse response);
-    void Complete(const std::shared_ptr<InspectJob>& job, std::string mutateReply); // Mutate channel
+    void Complete(const std::shared_ptr<InspectJob>& job, std::string mutateReply); // mutation/live encoded reply
     // A dispatched mutation's outcome is decided by the game thread even if the transport
     // gives up waiting; the worker then answers "unknown" and the client reconciles via status.
 private:

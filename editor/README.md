@@ -35,12 +35,16 @@ install or inject a loader, launch a game, or modify any `data.win`.
 - Literal search across saved text resources.
 - Save existing loose text files with conflict detection. Saves do **not** apply to
   the running game. Binary files are preview-only. Close warns about dirty buffers.
-- A separate YYToolkit bridge, described in `runtime/README.md`: read-only inspection, plus
-  opt-in Tier B scalar writes.
 - Runtime Explorer: paged globals, instances grouped by object, typed builtin/dynamic
   fields, loaded-row filtering, manual refresh, and sample age. No mod folder needed.
-- No live code replacement, live asset replacement, arbitrary evaluation, or debugger
-  control yet. **Apply live** is intentionally disabled.
+- A separate YYToolkit bridge, described in `runtime/README.md`: read-only inspection, opt-in
+  Tier B scalar writes, and (only after the runner reports `liveCode:true`) live GML replacement.
+  **Apply live** sends the active script or object-event buffer to the in-game compiler and patches
+  only the running process; it never saves the buffer. It asks once for per-connection authorization,
+  reports compiler errors in Output, and **Revert live** restores the original. Disconnect/reconnect
+  releases live replacements and never reapplies them; a five-second heartbeat lease also reverts
+  them if the Studio renderer or relay disappears unexpectedly.
+- Live assets, arbitrary evaluation, and debugger control remain unsupported.
 
 This is not a full GameMaker IDE clone: no room canvas, docking/floating workspace
 windows, resource creation, pixel painting, or debugger in this first slice.

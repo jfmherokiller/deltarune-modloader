@@ -11,7 +11,7 @@
 namespace RunnerEditor {
 namespace {
 constexpr DWORD ReadTimeoutMs = 500, PipeTimeoutMs = 1000;
-constexpr size_t HeaderMax = 96; // "RUNNER-RELAY/1 " + 64 hex + " inspect" (or " mutate")
+constexpr size_t HeaderMax = 96; // "RUNNER-RELAY/1 " + 64 hex + " inspect" (or " mutate" / " live")
 constexpr std::string_view Magic = "RUNNER-RELAY/1 ";
 
 std::wstring Env(const wchar_t* name) {
@@ -298,7 +298,7 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
     char bytes[HeaderMax + MutateMaxRequest + 2]{};
     size_t used = 0, header = std::string_view::npos, capacity = HeaderMax + InspectorMaxRequest + 2;
     const uint64_t readDeadline = GetTickCount64() + ReadTimeoutMs;
-    bool inspect = false, mutate = false, ping = false, complete = false;
+    bool inspect = false, mutate = false, live = false, ping = false, complete = false;
     while (!complete && used < capacity && GetTickCount64() < readDeadline) {
         const int n = recv(client, bytes + used, static_cast<int>(capacity - used), 0);
         if (n <= 0) return;
@@ -316,6 +316,7 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
             if (channel == "ping") ping = true;
             else if (channel == "inspect") inspect = true;
             else if (channel == "mutate") { inspect = mutate = true; capacity = sizeof(bytes); }
+            else if (channel == "live") { inspect = live = true; capacity = sizeof(bytes); }
             else if (channel != "snapshot") return;
         }
         const size_t end = inspect ? view.find('\n', header + 1) : header;
@@ -335,7 +336,7 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
         return;
     }
     const DWORD pid = GetCurrentProcessId();
-    HANDLE pipe = OpenPipe(mutate ? MutatePipeName(pid) : inspect ? InspectorPipeName(pid) : PipeName(pid));
+    HANDLE pipe = OpenPipe(live ? LivePipeName(pid) : mutate ? MutatePipeName(pid) : inspect ? InspectorPipeName(pid) : PipeName(pid));
     if (pipe == INVALID_HANDLE_VALUE) return;
     const uint64_t deadline = GetTickCount64() + PipeTimeoutMs;
     DWORD count = 0;

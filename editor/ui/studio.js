@@ -21,6 +21,16 @@ editor.setOptions({fontSize:13, showPrintMargin:false, tabSize:4, useSoftTabs:tr
   enableBasicAutocompletion:true, enableLiveAutocompletion:true});
 editor.session.setUseWorker(false);
 let writesEnabled=false, lastRuntimeSample=null;
+let liveAuthorized=false, liveReplacement=0, liveHeartbeatBusy=false;
+function syncLiveControls() {
+  const eligible=!!(connectedRuntime && lastRuntimeSample?.capabilities?.liveCode && active?.session && (active.file.kind==='script'||active.file.kind==='object'));
+  $('#apply').disabled=!eligible;
+  $('#revert-live').disabled=!liveReplacement;
+}
+function liveTarget(doc) {
+  const base=doc.file.name.replace(/\.(?:gml|patch|diff)$/i,'').replace(/\.(?:append|prepend)$/i,'');
+  return doc.file.kind==='script' ? `gml_Script_${base.replace(/^gml_GlobalScript_/,'')}` : base;
+}
 function runtimeWorkspaceMode() { return writesEnabled ? 'Runtime · writes enabled' : 'Runtime · read-only'; }
 function renderRuntimeDetails(sample) {
   const details=$('#runtime-details'); details.replaceChildren();
@@ -28,7 +38,7 @@ function renderRuntimeDetails(sample) {
   // Wine PIDs repeat across prefixes: name the prefix (a hash, never its path) for relay entries.
   if(connectedRuntime?.scope) fields.splice(1,0,['Wine prefix',connectedRuntime.scope.slice(0,8)]);
   properties(details,fields);
-  details.append(element('p','Live code and asset replacement are not implemented in this bridge.','muted'));
+  details.append(element('p',sample.capabilities.liveCode ? 'Live GML replacement is available after explicit authorization; assets are not supported.' : 'Live code replacement is unavailable on this runner; assets are not supported.','muted'));
 }
 function setWritesEnabled(enabled) {
   writesEnabled=enabled;
@@ -62,6 +72,7 @@ function syncState() {
   $('#save-state').textContent = anyDirty() ? 'Unsaved changes' : 'No changes';
   document.title = `${anyDirty() ? '● ' : ''}${project?.name || 'Runner Studio'} — Runner Studio`;
   renderTabs();
+  syncLiveControls();
 }
 function group(label,parent,open=true) {
   const node=element('details'); node.open=open;
@@ -129,7 +140,7 @@ function inspect(doc) {
   if(!doc) { panel.append(element('p','Select a resource to inspect its properties.','muted inset')); return; }
   const heading=element('div',undefined,'resource-title');
   heading.append(element('span',doc.file.kind.toUpperCase(),'kind-icon'),element('b',doc.file.object || doc.file.name)); panel.append(heading);
-  properties(panel,[['Scope',doc.file.chapter==='launcher' ? 'Root / game' : doc.file.chapter],['Resource',doc.file.kind],['File',doc.path],['Apply','Requires verified reload backend']]);
+  properties(panel,[['Scope',doc.file.chapter==='launcher' ? 'Root / game' : doc.file.chapter],['Resource',doc.file.kind],['File',doc.path],['Apply','Live replacement available only with a compatible runner']]);
   if(doc.session) {
     panel.append(element('div','Outline','section-label'));
     const outline=element('div',undefined,'outline'); panel.append(outline);
@@ -222,6 +233,16 @@ $('#open-mod').onclick=async()=>{
   try { await loadProject(await api.choose()); } catch(error) { report(error); }
 };
 $('#save').onclick=()=>save().catch(report);
+$('#apply').onclick=async()=>{
+  try {
+    if(!active?.session || !connectedRuntime) throw new Error('Open a script or object event and connect to a compatible runner.');
+    if(!liveAuthorized) { if(!confirm('Apply this buffer to the running game? It is not saved to disk and will be reverted on disconnect.')) return; await api.authorizeLiveCode(connectedRuntime); liveAuthorized=true; }
+    const result=await api.applyLiveCode(connectedRuntime,liveTarget(active),active.session.getValue());
+    if(result.outcome!=='applied') throw new Error(result.error || 'Live apply was refused.');
+    liveReplacement=result.id; syncLiveControls(); log(`Applied live: ${liveTarget(active)} (replacement ${result.id}).`,'success');
+  } catch(error) { report(error); }
+};
+$('#revert-live').onclick=async()=>{ try { const result=await api.revertLiveCode(connectedRuntime,liveReplacement); if(result.outcome!=='applied') throw new Error(result.error || 'Live revert was refused.'); liveReplacement=0;syncLiveControls();log('Reverted live replacement.','success'); } catch(error) { report(error); } };
 $('#scope').onchange=renderTree; $('#resource-filter').oninput=renderTree;
 function showOutput(results) {
   $('#log').hidden=results; $('#results').hidden=!results;
@@ -288,6 +309,8 @@ function attach(runtime, sample, known) {
   $('#connect').textContent='Disconnect';
 }
 function startReconnect(runtime, error) {
+  if(liveAuthorized) api.releaseLiveCode(runtime).catch(()=>{});
+  liveAuthorized=false; liveReplacement=0;
   const pid=runtime.pid;
   ++runtimeSession;
   connectedPid=null; connectedRuntime=null; lastRuntimeSample=null;
@@ -333,6 +356,8 @@ async function reconnectTick() {
   } catch { /* not ready yet */ }
 }
 function disconnect(reason='Disconnected') {
+  if(connectedRuntime && liveAuthorized) api.releaseLiveCode(connectedRuntime).catch(error=>log(`Live revert could not be confirmed: ${error.message||error}`,'error'));
+  liveAuthorized=false; liveReplacement=0;
   ++runtimeSession; ++connectionAttempt;
   connectedPid=null; connectedRuntime=null; lastRuntimeSample=null; reconnect=null;
   runtimeExplorer.disconnect(reason);
@@ -347,6 +372,7 @@ function renderSnapshot(sample) {
   renderRuntimeDetails(sample);
   $('#runtime-status').textContent='Connected';
   $('.runtime').classList.add('connected');
+  syncLiveControls();
 }
 async function refreshRuntimes() {
   const list=$('#runtime-list'); list.replaceChildren(element('p','Looking for local bridges…','muted'));
@@ -386,4 +412,16 @@ setInterval(async()=>{
     try { const sample=await api.snapshot(runtime); if(session===runtimeSession && runtime===connectedRuntime) renderSnapshot(sample); }
     catch(error) { if(session===runtimeSession && runtime===connectedRuntime) startReconnect(runtime,error); }
   } finally { polling=false; }
+},1000);
+// A lease on the runner expires after five seconds. This heartbeat makes a renderer crash or
+// dropped relay connection restore the original code without trusting a reconnect to re-apply it.
+setInterval(async()=>{
+  if(liveHeartbeatBusy || !liveAuthorized || !liveReplacement || !connectedRuntime) return;
+  const runtime=connectedRuntime; liveHeartbeatBusy=true;
+  try {
+    const result=await api.heartbeatLiveCode(runtime);
+    if(result.outcome!=='applied') throw new Error(result.error || 'Live replacement lease was not renewed.');
+  } catch(error) {
+    if(runtime===connectedRuntime) { liveAuthorized=false; liveReplacement=0; syncLiveControls(); report(new Error(`Live replacement lease lost: ${error.message||error}`)); }
+  } finally { liveHeartbeatBusy=false; }
 },1000);

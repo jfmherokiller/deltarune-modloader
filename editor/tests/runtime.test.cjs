@@ -27,7 +27,7 @@ test('rejects invalid schema, PID mismatch, stale or malformed telemetry (SYNTHE
   const invalid = [
     ['wrong protocol', sample({ protocol: 2 })],
     ['wrong pid', sample({ pid: process.pid + 1 })],
-    ['unsafe capability', sample({ capabilities: { inspect: true, liveCode: true, liveAssets: false } })],
+    ['invalid capability type', sample({ capabilities: { inspect: true, liveCode: 'true', liveAssets: false } })],
     ['wrong room', sample({ room: {} })],
     ['invalid events', sample({ events: -1 })],
     ['unknown runner type', sample({ runnerType: 'interpreter' })],
@@ -63,6 +63,33 @@ test('bounds incomplete, stalled, oversized and invalid UTF-8 frames (SYNTHETIC)
       ]);
       assert.equal(result, 'rejected');
     });
+  });
+});
+test('live-code session uses its own authenticated command channel (SYNTHETIC)', async () => {
+  const runtime = require(runtimePath);
+  let command = '';
+  await serve('live', process.pid, socket => {
+    socket.on('data', bytes => {
+      command += bytes.toString('utf8');
+      socket.end(JSON.stringify({protocol:4,pid:process.pid,op:'session',nonce:'a'.repeat(32),liveCode:true,runnerType:'vm',error:null}) + '\n');
+    });
+  }, async () => {
+    const session = await runtime.liveSession(process.pid);
+    assert.equal(session.liveCode, true);
+    assert.equal(session.runnerType, 'vm');
+    assert.equal(command, 'session\n');
+  });
+});
+test('live-code heartbeat stays inside the fixed runner request frame (SYNTHETIC)', async () => {
+  const runtime = require(runtimePath); let command = '';
+  await serve('live', process.pid, socket => socket.on('data', bytes => {
+    command += bytes.toString('utf8');
+    socket.end(JSON.stringify({protocol:4,pid:process.pid,op:'heartbeat',request:'lease-1',id:0,liveCode:true,runnerType:'vm',outcome:'applied',duplicate:false,error:null}) + '\n');
+  }), async () => {
+    const response = await runtime.liveHeartbeat(process.pid, 'a'.repeat(32), 'lease-1');
+    assert.equal(response.outcome, 'applied');
+    assert.equal(command, `heartbeat ${'a'.repeat(32)} lease-1\n`);
+    await assert.rejects(runtime.liveApply(process.pid,'a'.repeat(32),'large','✓'.repeat(256),'✓'.repeat(512)), /invalid/i);
   });
 });
 test('rejects nonnumeric and out-of-range PID before opening any pipe', async () => {
