@@ -6,6 +6,7 @@
   "main": "main.cjs",
   "scripts": {
     "start": "node scripts/electron-path.cjs --run .",
+    "package": "node scripts/package.cjs --out ../out/runner-studio",
     "test": "node --test tests/*.test.cjs",
     "test:ui": "node --test --test-concurrency=1 tests/ui.e2e.cjs tests/writes.e2e.cjs"
   },

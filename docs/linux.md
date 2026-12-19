@@ -61,6 +61,7 @@ tools/ci_linux.sh plugins         # version.dll, YYToolkit and every plugin, cla
 tools/ci_linux.sh plugin-tests    # modhost unit tests (native) + DLL load/export tests under wine
 tools/ci_linux.sh editor-native   # editor/runtime native test executables under wine
 tools/ci_linux.sh editor-node     # editor Node tests against the wine-hosted fixtures
+tools/ci_linux.sh editor-app      # npm ci, package Runner Studio for Linux, headless launch smoke
 ```
 
 Needs `clang`, `lld`, `llvm`, `wine`, `node`, the YYToolkit submodule and an MSVC sysroot (see

@@ -2,7 +2,8 @@ name: linux-ci
 
 # Builds every plugin on ubuntu with clang-cl against an xwin MSVC sysroot, runs the plugin tests
 # (native unit tests, DLL load tests under wine) and the editor's native test suite under wine,
-# then the editor's Node tests against those wine-hosted fixtures. Same script as locally:
+# then the editor's Node tests against those wine-hosted fixtures, and packages/starts the Runner
+# Studio Electron app. Same script as locally:
 # tools/ci_linux.sh (docs/linux.md, "CI").
 on:
   push:
@@ -39,7 +40,7 @@ jobs:
       - name: Toolchain (clang-cl, lld, wine)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends clang lld llvm wine64 wine
+          sudo apt-get install -y -q --no-install-recommends clang lld llvm wine64 wine xvfb xauth
           clang-cl --version | head -1
           wine --version
 
@@ -80,3 +81,14 @@ jobs:
 
       - name: Editor Node tests
         run: tools/ci_linux.sh editor-node
+
+      - name: Build Runner Studio app
+        run: tools/ci_linux.sh editor-app
+
+      - name: Upload Runner Studio Linux build
+        uses: actions/upload-artifact@v7
+        with:
+          name: runner-studio-linux-x64
+          path: out/runner-studio-linux
+          if-no-files-found: error
+          retention-days: 14

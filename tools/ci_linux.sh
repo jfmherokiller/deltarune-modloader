@@ -3,8 +3,9 @@
 # clang-cl against an MSVC sysroot (tools/clang-cl-env.sh), runs the plugin tests, and builds and
 # runs the editor's native test suite under wine. Any failing step fails the script.
 #   tools/ci_linux.sh            all stages
-#   tools/ci_linux.sh <stage>... plugins | plugin-tests | editor-native | editor-node
-# Needs clang, lld, llvm (llvm-readobj), wine, node, a C++20 host compiler and the YYToolkit submodule.
+#   tools/ci_linux.sh <stage>... plugins | plugin-tests | editor-native | editor-node | editor-app
+# Needs clang, lld, llvm (llvm-readobj), wine, node/npm, xvfb-run (editor-app), a C++20 host
+# compiler and the YYToolkit submodule.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -100,14 +101,33 @@ editor_node() {
     endstep
 }
 
+editor_app() {
+    # Build the Runner Studio Electron app itself (not only its native bridge), then start the
+    # packaged Linux build headlessly and require it to load its window and exit.
+    step "Runner Studio app package (Electron)"
+    [[ -f editor/runtime/build/RunnerEditor.dll ]] || { echo "RunnerEditor.dll missing: run editor-native first" >&2; exit 1; }
+    (cd editor && npm ci --no-audit --no-fund)
+    node editor/scripts/package.cjs --out out/runner-studio-linux --runtime-dll editor/runtime/build/RunnerEditor.dll
+    [[ -x out/runner-studio-linux/RunnerStudio && -f out/runner-studio-linux/resources/app/main.cjs && \
+       -f out/runner-studio-linux/resources/app/node_modules/ace-builds/src-noconflict/ace.js && \
+       -f out/runner-studio-linux/runtime/RunnerEditor.dll ]] || { echo "incomplete Runner Studio package" >&2; exit 1; }
+    log=$(mktemp)
+    RUNNER_STUDIO_SMOKE_EXIT=1 timeout 60 xvfb-run -a out/runner-studio-linux/RunnerStudio --no-sandbox \
+        --user-data-dir="$(mktemp -d)" 2>&1 | tee "$log"
+    grep -q 'Runner Studio smoke: window loaded' "$log" || { rm -f "$log"; echo "Runner Studio did not load" >&2; exit 1; }
+    rm -f "$log"
+    endstep
+}
+
 stages=("$@")
-[[ ${#stages[@]} -gt 0 ]] || stages=(plugins plugin-tests editor-native editor-node)
+[[ ${#stages[@]} -gt 0 ]] || stages=(plugins plugin-tests editor-native editor-node editor-app)
 for s in "${stages[@]}"; do
     case $s in
         plugins) plugins ;;
         plugin-tests) plugin_tests ;;
         editor-native) editor_native ;;
         editor-node) editor_node ;;
+        editor-app) editor_app ;;
         *) echo "unknown stage $s" >&2; exit 2 ;;
     esac
 done

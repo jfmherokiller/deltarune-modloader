@@ -122,6 +122,17 @@ npm test
 npm run test:ui
 ```
 
+Build a portable app for the current OS (Electron, the UI, Ace and optionally the
+game-side bridge):
+
+```bash
+npm ci
+node scripts/package.cjs --out ../out/runner-studio --runtime-dll runtime/build/RunnerEditor.dll
+```
+
+Linux CI packages and launches this headlessly and uploads `runner-studio-linux-x64`; each
+GitHub release attaches `runner-studio-windows-x64-<version>.zip` next to the mod loader.
+
 Backend tests use temporary files; UI tests launch actual Electron windows and use
 synthetic mod fixtures. Named-pipe fixtures test the protocol, **not** in-game
 compatibility. Real-game checks must be reported separately. Test fixtures do not

@@ -2,8 +2,8 @@ name: release
 
 # Every push to main (or a manual run) builds from source: the thin version.dll bootstrap,
 # YYToolkit (fork submodule), the LooseMods and ModHost Aurie modules, the example YYTK plugin
-# and the loose-mod compiler; fetches AurieCore v2.0.2, packages the zip with
-# tools/package_release.py and publishes a release tagged with the next vX.Y.Z (see "Version").
+# the loose-mod compiler and Runner Studio (Electron app + RunnerEditor.dll); fetches AurieCore
+# v2.0.2, packages both zips and publishes a release tagged with the next vX.Y.Z (see "Version").
 on:
   push:
     branches: [main]
@@ -73,6 +73,30 @@ jobs:
         shell: cmd
         run: call compiler\build.bat
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: editor/package-lock.json
+
+      - name: Build Runner Studio bridge and tests
+        shell: cmd
+        run: |
+          call editor\runtime\build.bat test || exit /b 1
+          call editor\runtime\build.bat
+
+      - name: Build Runner Studio app
+        shell: bash
+        run: |
+          cd editor
+          npm ci --no-audit --no-fund
+          npm test
+          node scripts/package.cjs --out ../out/runner-studio --runtime-dll runtime/build/RunnerEditor.dll
+          test -f ../out/runner-studio/RunnerStudio.exe
+          test -f ../out/runner-studio/runtime/RunnerEditor.dll
+          cd ../out
+          7z a -tzip "runner-studio-windows-x64-${{ steps.version.outputs.tag }}.zip" ./runner-studio/*
+
       - name: Fetch Aurie v2.0.2 (unmodified release)
         shell: bash
         run: |
@@ -99,7 +123,9 @@ jobs:
             examples=$(python -c "import sys, zipfile; n = zipfile.ZipFile(sys.argv[1]).namelist(); print(', '.join(sorted({'\`mods/' + p.split('/')[1] + '\`' for p in n if p.startswith('mods/_') and p.count('/') > 1})))" "out/deltarune-modloader-${{ steps.version.outputs.tag }}.zip")
             echo "Example mods are included disabled ($examples); remove the \`_\` to enable."
             echo
-            echo "YYToolkit is built from the [fork](https://github.com/jfmherokiller/YYToolkit/tree/fix/vm-room-data-non-inlined) (AGPL-3.0); AurieCore is the unmodified Aurie v2.0.2 release."
+            echo "Runner Studio is attached as \`runner-studio-windows-x64-${{ steps.version.outputs.tag }}.zip\`; its game-side bridge is \`runtime/RunnerEditor.dll\`."
+            echo
+            echo "YYToolkit is built from the [fork](https://github.com/jfmherokiller/YYToolkit/tree/deltarune) (AGPL-3.0); AurieCore is the unmodified Aurie v2.0.2 release."
             echo
             echo "### Changes since ${{ steps.version.outputs.last }}"
             git log --no-merges --format='- %s (%h)' "${{ steps.version.outputs.last }}..HEAD" 2>/dev/null || git log -20 --no-merges --format='- %s (%h)'
@@ -113,6 +139,7 @@ jobs:
         run: |
           gh release create "${{ steps.version.outputs.tag }}" \
             "out/deltarune-modloader-${{ steps.version.outputs.tag }}.zip" \
+            "out/runner-studio-windows-x64-${{ steps.version.outputs.tag }}.zip" \
             --target "$GITHUB_SHA" \
             --title "${{ steps.version.outputs.tag }}" \
             --notes-file out/notes.md

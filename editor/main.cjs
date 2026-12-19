@@ -115,5 +115,9 @@ app.whenReady().then(async () => {
     if(!nonce) return true; await require('./lib/runtime.cjs').liveRelease(runtime,nonce,require('node:crypto').randomUUID()); return true;
   });
   await window.loadURL(documentUrl);
+  if (process.env.RUNNER_STUDIO_SMOKE_EXIT === '1') {
+    console.log('Runner Studio smoke: window loaded');
+    app.quit();
+  }
 });
 app.on('window-all-closed', () => app.quit());
