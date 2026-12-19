@@ -186,6 +186,35 @@ int main(int argc, char** argv) {
         mutate.Complete(mj, std::string("late\n")); // late completion after the deadline is dropped safely
         CHECK(mutate.Stop()); CHECK(editor.Stop());
     }
+    // Live pipe (ROADMAP 16): a 64 KiB body survives percent-encoding in one line, and a slow
+    // game-thread compile (longer than the inspect/mutate deadline) still gets its reply.
+    {
+        InspectorBridge live(InspectorChannel::Live); CHECK(live.Start());
+        const auto name = LivePipeName(GetCurrentProcessId());
+        CHECK(name != MutatePipeName(GetCurrentProcessId()) && name != InspectorPipeName(GetCurrentProcessId()));
+        auto open = [&] {
+            const auto end = GetTickCount64() + 2000;
+            do {
+                HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+                if (h != INVALID_HANDLE_VALUE) return h;
+                Sleep(2);
+            } while (GetTickCount64() < end);
+            CHECK(false); return INVALID_HANDLE_VALUE;
+        };
+        std::string encoded = "=";
+        for (size_t i = 0; i < LiveSourceMax; ++i) encoded += (i % 2) ? "%20" : "x";
+        const std::string apply = "apply " + std::string(32, 'a') + " req-1 =gml_Object_obj_x_Step_0 " + encoded + "\n";
+        CHECK(apply.size() <= LiveMaxRequest && apply.size() > MutateMaxRequest * 40);
+        HANDLE h = open(); Send(h, apply); auto job = Wait(live);
+        CHECK(job->live.op == LiveOp::Apply && job->live.source.size() == LiveSourceMax && job->live.target == "gml_Object_obj_x_Step_0");
+        Sleep(1500); // a compile slower than the 650 ms inspect deadline
+        live.Complete(job, std::string("{\"protocol\":4,\"op\":\"apply\"}\n"));
+        CHECK(Read(h) == "{\"protocol\":4,\"op\":\"apply\"}\n"); CloseHandle(h);
+        // one byte over the body limit is refused before anything is queued
+        h = open(); Send(h, "apply " + std::string(32, 'a') + " req-2 =t =" + std::string(LiveSourceMax + 1, 'x') + "\n");
+        CHECK(Read(h).empty()); CHECK(!live.Take()); CloseHandle(h);
+        CHECK(live.Stop());
+    }
     // Wine/Proton loopback relay: token, channel and single-line checks happen before any pipe work.
     if (RunningUnderWine()) {
         InspectorBridge editor; CHECK(editor.Start());
@@ -233,6 +262,23 @@ int main(int argc, char** argv) {
             std::string out; char buf[512]; int n;
             while ((n = recv(s, buf, sizeof(buf), 0)) > 0) out.append(buf, n);
             closesocket(s); CHECK(out == "{\"protocol\":3}\n"); CHECK(mutate.Stop());
+        }
+        {   // live channel: a 64 KiB percent-encoded body is relayed, and a slow compile is waited for
+            InspectorBridge live(InspectorChannel::Live); CHECK(live.Start());
+            std::string line = "apply " + std::string(32, 'b') + " r2 =gml_Script_scr_x =";
+            for (size_t i = 0; i < LiveSourceMax; ++i) line += "%7B";
+            line += "\n";
+            SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); CHECK(s != INVALID_SOCKET);
+            sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons(relay.Port());
+            CHECK(connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0);
+            const std::string all = head + " live\n" + line;
+            for (size_t sent = 0; sent < all.size();) { const int n = send(s, all.data() + sent, static_cast<int>(all.size() - sent), 0); CHECK(n > 0); sent += n; }
+            auto j = Wait(live); CHECK(j->live.source == std::string(LiveSourceMax, '{'));
+            Sleep(1500);
+            live.Complete(j, std::string("{\"protocol\":4}\n"));
+            std::string out; char buf[512]; int n;
+            while ((n = recv(s, buf, sizeof(buf), 0)) > 0) out.append(buf, n);
+            closesocket(s); CHECK(out == "{\"protocol\":4}\n"); CHECK(live.Stop());
         }
         CHECK(relay.Stop()); CHECK(GetFileAttributesW(registry.c_str()) == INVALID_FILE_ATTRIBUTES);
         {   // another relay replaced the entry under the same name (same prefix and Wine PID, e.g.
@@ -302,5 +348,5 @@ int main(int argc, char** argv) {
         CHECK(editor.Stop());
         puts("SYNTHETIC Wine relay tests passed: token, channel, single request line, registry lifetime, same Wine PID in separate prefixes");
     }
-    puts("SYNTHETIC inspector transport tests passed: fragmented/invalid/oversized frames, expiry, single-flight, recovery, cancellation, mutate channel outcomes");
+    puts("SYNTHETIC inspector transport tests passed: fragmented/invalid/oversized frames, expiry, single-flight, recovery, cancellation, mutate channel outcomes, live channel 64 KiB body and slow compile");
 }

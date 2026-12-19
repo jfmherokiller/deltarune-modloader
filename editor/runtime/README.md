@@ -97,7 +97,39 @@ The inspected public v5 interface does not expose a supported runner-type query.
 Therefore `runnerType` is **unknown**, not inferred from an old log, process name,
 or undocumented struct. VM and YYC availability depends on compatible YYTK hooks.
 In particular, YYC does **not** imply support for loose GML or bytecode replacement.
-`liveCode` and `liveAssets` are always false.
+`liveAssets` is always false. `liveCode` is true only while the live channel below runs and
+the shared GmlRuntime reports its in-game compiler ready and this runner able to link code
+(`gmlrt::Ready`: a YYToolkit with `ExecuteCodeObject`, the current compiler in
+`<game>/mods/tools/compiler`, a GmlRuntime owner with interface 1.1+).
+
+## Live code channel (ROADMAP 16)
+
+`\\.\pipe\RunnerLive-<pid>` (relay channel `live`) carries Runner Studio's **Apply live** /
+**Revert live**. It starts with the Tier B write service (`RUNNER_EDITOR_WRITES=0` disables
+both) and only when the process-wide GmlRuntime could be attached. Same DACL, remote-client
+rejection and first-instance rules as the other pipes. One newline-terminated request per
+connection (`source/LiveCode.{hpp,cpp}`; fields are `=` plus percent-encoding):
+
+```text
+session
+apply     <nonce> <request id> =<target> =<GML body>     body at most 64 KiB (line 192.5 KiB)
+revert    <nonce> <request id> <replacement id>
+release   <nonce> <request id>                           revert everything this session applied
+heartbeat <nonce> <request id>                           renew the five-second lease
+status    <nonce> <request id>                           the recorded result of an earlier request
+```
+
+There is no eval: the target must be an existing script (`gml_Script_<name>`) or `gml_*` code
+entry, compiled in the game (`gmlrt::ApplyLive`) and replaced in place (ROADMAP 42). The nonce
+is per process and separate from the Tier B one. Replies (protocol 4) carry `outcome`
+(`applied`/`rejected`/`unknown`), the replacement `id`, a `code` and an `error` (compiler output
+cut to 3000 bytes on a UTF-8 boundary). Request IDs are remembered (64), so a repeated ID
+returns the first result and never applies twice. A revert only accepts IDs this session
+applied (other plugins share the GmlRuntime). An apply waits up to `LiveJobMilliseconds` (6 s)
+for the game thread, which compiles synchronously; past that the reply is `unknown` and the
+editor asks `status`. A session without a heartbeat for five seconds of game-thread time is
+reverted by the game; module unload reverts too. Call counting and the CLR start are deferred
+to the first game-thread callback (see the comment on `DeferredInit` in `ModuleMain.cpp`).
 
 ## Security and lifecycle limits
 
@@ -163,7 +195,7 @@ DACL, remote-client rejection and first-instance protection as telemetry. It is
 optional: if startup fails, telemetry remains available and does **not** advertise
 `capabilities.inspectVariables`. Only a successfully started inspector adds
 `inspectVariables:true`; the original telemetry fixture remains unchanged.
-`liveCode`/`liveAssets` remain false; no write capability exists.
+`liveAssets` remains false; writes and live code are separate channels (below).
 
 One connection accepts one ASCII request (LF, not CRLF), up to **128 bytes**:
 

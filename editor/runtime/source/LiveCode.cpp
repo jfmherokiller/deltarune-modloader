@@ -1,13 +1,13 @@
 #include "LiveCode.hpp"
-#include <gml_runtime.hpp>
-#include <YYToolkit/YYTK_Shared.hpp>
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 namespace RunnerEditor {
 namespace {
 bool Hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
 bool Nonce(std::string_view s) { return s.size() == LiveNonceHex && std::all_of(s.begin(), s.end(), Hex); }
 bool Id(std::string_view s) { return !s.empty() && s.size() <= 64 && std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum((unsigned char)c) || c == '-'; }); }
+// '=' then percent-encoding outside [A-Za-z0-9._~-] (the same grammar as ScalarWrite.cpp).
 bool Field(std::string_view token, std::string& out, size_t max) {
     if (token.size() < 1 || token[0] != '=') return false;
     out.clear(); out.reserve(token.size() - 1);
@@ -27,6 +27,14 @@ bool Token(std::string_view& line, std::string_view& out) { if(line.empty()) ret
 bool Same(std::string_view a, std::string_view b) { if(a.size()!=b.size()||a.empty()) return false; unsigned char d=0; for(size_t i=0;i<a.size();++i)d|=a[i]^b[i];return !d; }
 std::string Json(std::string_view s) { std::string r="\""; for(unsigned char c:s) { if(c=='"')r+="\\\""; else if(c=='\\')r+="\\\\"; else if(c=='\n')r+="\\n"; else if(c=='\r')r+="\\r"; else if(c=='\t')r+="\\t"; else if(c<32) r+="?"; else r+=char(c); } return r+'"'; }
 const char* Op(LiveOp o) { return o==LiveOp::Session?"session":o==LiveOp::Apply?"apply":o==LiveOp::Revert?"revert":o==LiveOp::Release?"release":o==LiveOp::Heartbeat?"heartbeat":"status"; }
+// Cuts compiler output to LiveErrorMax bytes on a UTF-8 boundary (the editor decodes strictly).
+std::string Bounded(std::string text) {
+    if (text.size() <= LiveErrorMax) return text;
+    size_t n = LiveErrorMax;
+    while (n && (static_cast<unsigned char>(text[n]) & 0xC0) == 0x80) --n;
+    text.resize(n); text += " [...]";
+    return text;
+}
 }
 bool ParseLiveRequest(std::string_view line, LiveRequest& out) {
     if(line.empty()||line.size()>LiveMaxRequest||line.back()!='\n'||line.find_first_of("\r\t")!=std::string_view::npos) return false;
@@ -46,27 +54,49 @@ std::string EncodeLiveResponse(const LiveResponse& r) {
       ",\"liveCode\":"+(r.liveCode?"true":"false")+",\"request\":"+(r.requestId.empty()?"null":Json(r.requestId));
     if(r.op==LiveOp::Session) json+=",\"nonce\":"+(r.nonce.empty()?"null":Json(r.nonce));
     else json+=",\"id\":"+std::to_string(r.id)+",\"outcome\":"+Json(r.unknown?"unknown":r.applied?"applied":"rejected")+",\"duplicate\":"+(r.duplicate?"true":"false")+",\"code\":"+(r.code.empty()?"null":Json(r.code));
-    json+=",\"sampledAt\":"+std::to_string(r.sampledAt)+",\"error\":"+(r.error.empty()?"null":Json(r.error))+"}\n";
+    json+=",\"sampledAt\":"+std::to_string(r.sampledAt)+",\"error\":"+(r.error.empty()?"null":Json(Bounded(r.error)))+"}\n";
     return json.size()<=LiveMaxResponse?json:std::string{};
 }
 const LiveResponse* LiveCodeWriter::Find(const std::string& id) const { for(auto& r:recent_)if(!r.requestId.empty()&&r.requestId==id)return &r;return nullptr; }
 void LiveCodeWriter::Remember(const LiveResponse& r) { if(!r.requestId.empty()) {recent_[next_]=r;next_=(next_+1)%recent_.size();} }
-void LiveCodeWriter::RevertAll() { for(size_t i=replacementCount_;i;--i) {std::string err;gmlrt::RevertLive(replacements_[i-1],err);} replacementCount_=0; leaseHeartbeat_=0; }
-void LiveCodeWriter::ExpireLease(uint64_t now) { if(replacementCount_ && leaseHeartbeat_ && now - leaseHeartbeat_ >= LiveLeaseMilliseconds) RevertAll(); }
-LiveResponse LiveCodeWriter::Handle(YYTK::YYTKInterface*, RunnerType runner, const LiveRequest& q) {
+bool LiveCodeWriter::Owns(int id) const { return std::find(replacements_.begin(), replacements_.begin()+replacementCount_, id) != replacements_.begin()+replacementCount_; }
+void LiveCodeWriter::Forget(int id) {
+    auto end = replacements_.begin()+replacementCount_, it = std::find(replacements_.begin(), end, id);
+    if (it != end) { std::move(it+1, end, it); --replacementCount_; }
+}
+// Newest first, so stacked replacements of one target unwind in order.
+void LiveCodeWriter::RevertAll() { for(size_t i=replacementCount_;i;--i) {std::string err;backend_.Revert(replacements_[i-1],err);} replacementCount_=0; leaseHeartbeat_=0; }
+void LiveCodeWriter::ExpireLease(uint64_t now) {
+    // The game thread did not run for a while: the editor could not have renewed the lease
+    // through it either, so the pause is not held against the editor.
+    if (lastTick_ && now - lastTick_ > 1000 && leaseHeartbeat_) leaseHeartbeat_ += now - lastTick_;
+    lastTick_ = now;
+    if(replacementCount_ && leaseHeartbeat_ && now - leaseHeartbeat_ >= LiveLeaseMilliseconds) RevertAll();
+}
+LiveResponse LiveCodeWriter::Handle(RunnerType runner, const LiveRequest& q, uint64_t now) {
     LiveResponse r; r.op=q.op;r.pid=GetCurrentProcessId();r.requestId=q.requestId;r.sampledAt=EpochMilliseconds();r.runnerType=runner==RunnerType::VM?"vm":runner==RunnerType::YYC?"yyc":"unknown";
-    std::string ready; r.liveCode=gmlrt::CompilerState()==gmlrt::CompilerReady && gmlrt::Ready(ready);
+    std::string ready; r.liveCode=backend_.Ready(ready);
     if(q.op==LiveOp::Session) { r.nonce=nonce_; if(!r.liveCode)r.error=ready.empty()?"In-game compiler is still starting or unavailable":ready; return r; }
     if(!Same(q.nonce,nonce_)){r.code="session";r.error="Session nonce does not match this process; reconnect";return r;}
     if(q.op==LiveOp::Status) { if(const auto* old=Find(q.requestId)){r=*old;r.op=LiveOp::Status;r.duplicate=true;return r;} r.code="notFound";r.unknown=true;r.error="No result is recorded for this request";return r; }
     if(const auto* old=Find(q.requestId)){r=*old;r.duplicate=true;return r;}
-    if(!r.liveCode){r.code="unavailable";r.error=ready.empty()?"Live code is unavailable":ready;Remember(r);return r;}
-    if(q.op==LiveOp::Heartbeat){leaseHeartbeat_=GetTickCount64();r.applied=true;Remember(r);return r;}
+    // Release and revert stay possible while the compiler is unavailable: undoing never compiles.
     if(q.op==LiveOp::Release){RevertAll();r.applied=true;Remember(r);return r;}
     std::string err;
-    if(q.op==LiveOp::Revert){r.id=q.id;r.applied=gmlrt::RevertLive(q.id,err);}
-    else {r.id=gmlrt::ApplyLive(q.target,q.source,err);r.applied=r.id>0;if(r.applied&&replacementCount_<replacements_.size()) {replacements_[replacementCount_++]=r.id;leaseHeartbeat_=GetTickCount64();}}
-    if(!r.applied){r.code=q.op==LiveOp::Apply?"apply":"revert";r.error=err.empty()?"Live replacement failed":err;}
+    if(q.op==LiveOp::Revert){
+        r.id=q.id;
+        // Only replacements made through this channel: other plugins share the GmlRuntime.
+        if(!Owns(q.id)) {r.code="revert";r.error="No live replacement "+std::to_string(q.id)+" was made by this editor session";Remember(r);return r;}
+        r.applied=backend_.Revert(q.id,err); if(r.applied) Forget(q.id);
+        if(!r.applied){r.code="revert";r.error=err.empty()?"Live revert failed":err;}
+        Remember(r);return r;
+    }
+    if(q.op==LiveOp::Heartbeat){leaseHeartbeat_=now;r.applied=true;Remember(r);return r;}
+    if(!r.liveCode){r.code="unavailable";r.error=ready.empty()?"Live code is unavailable":ready;Remember(r);return r;}
+    if(replacementCount_>=replacements_.size()){r.code="limit";r.error="Too many live replacements in this session; revert some first";Remember(r);return r;}
+    r.id=backend_.Apply(q.target,q.source,err); r.applied=r.id>0;
+    if(r.applied) {replacements_[replacementCount_++]=r.id; leaseHeartbeat_=now;}
+    else {r.code="apply";r.error=err.empty()?"Live replacement failed":err;}
     Remember(r);return r;
 }
 }

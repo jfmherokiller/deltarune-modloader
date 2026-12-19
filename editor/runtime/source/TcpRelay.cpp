@@ -295,7 +295,9 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
     setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
     setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
     // Header line, then (inspect/mutate only) exactly one request line. Nothing else may follow.
-    char bytes[HeaderMax + MutateMaxRequest + 2]{};
+    static_assert(LiveMaxRequest >= MutateMaxRequest && MutateMaxRequest >= InspectorMaxRequest);
+    std::vector<char> storage(HeaderMax + LiveMaxRequest + 2);
+    char* const bytes = storage.data();
     size_t used = 0, header = std::string_view::npos, capacity = HeaderMax + InspectorMaxRequest + 2;
     const uint64_t readDeadline = GetTickCount64() + ReadTimeoutMs;
     bool inspect = false, mutate = false, live = false, ping = false, complete = false;
@@ -315,8 +317,8 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
             const auto channel = line.substr(space + 1);
             if (channel == "ping") ping = true;
             else if (channel == "inspect") inspect = true;
-            else if (channel == "mutate") { inspect = mutate = true; capacity = sizeof(bytes); }
-            else if (channel == "live") { inspect = live = true; capacity = sizeof(bytes); }
+            else if (channel == "mutate") { inspect = mutate = true; capacity = HeaderMax + MutateMaxRequest + 2; }
+            else if (channel == "live") { inspect = live = true; capacity = storage.size(); }
             else if (channel != "snapshot") return;
         }
         const size_t end = inspect ? view.find('\n', header + 1) : header;
@@ -338,7 +340,8 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
     const DWORD pid = GetCurrentProcessId();
     HANDLE pipe = OpenPipe(live ? LivePipeName(pid) : mutate ? MutatePipeName(pid) : inspect ? InspectorPipeName(pid) : PipeName(pid));
     if (pipe == INVALID_HANDLE_VALUE) return;
-    const uint64_t deadline = GetTickCount64() + PipeTimeoutMs;
+    // A live apply compiles on the game thread; wait for its reply as long as the pipe server does.
+    const uint64_t deadline = GetTickCount64() + (live ? LiveJobMilliseconds + 1000 : PipeTimeoutMs);
     DWORD count = 0;
     bool ok = true;
     if (inspect) {

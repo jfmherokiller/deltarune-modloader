@@ -84,12 +84,44 @@ test('live-code heartbeat stays inside the fixed runner request frame (SYNTHETIC
   const runtime = require(runtimePath); let command = '';
   await serve('live', process.pid, socket => socket.on('data', bytes => {
     command += bytes.toString('utf8');
-    socket.end(JSON.stringify({protocol:4,pid:process.pid,op:'heartbeat',request:'lease-1',id:0,liveCode:true,runnerType:'vm',outcome:'applied',duplicate:false,error:null}) + '\n');
+    socket.end(JSON.stringify({protocol:4,pid:process.pid,op:'heartbeat',request:'lease-1',id:0,liveCode:true,runnerType:'vm',outcome:'applied',duplicate:false,code:null,error:null}) + '\n');
   }), async () => {
     const response = await runtime.liveHeartbeat(process.pid, 'a'.repeat(32), 'lease-1');
     assert.equal(response.outcome, 'applied');
     assert.equal(command, `heartbeat ${'a'.repeat(32)} lease-1\n`);
-    await assert.rejects(runtime.liveApply(process.pid,'a'.repeat(32),'large','✓'.repeat(256),'✓'.repeat(512)), /invalid/i);
+    // 64 KiB of source is the runner's limit (LiveSourceMax), counted in UTF-8 bytes
+    await assert.rejects(runtime.liveApply(process.pid,'a'.repeat(32),'large','t','✓'.repeat(runtime.LIVE_SOURCE_MAX / 3 + 1)), /invalid/i);
+  });
+});
+test('live-code apply sends a 64 KiB body in one line and waits for a slow in-game compile (SYNTHETIC)', async () => {
+  const runtime = require(runtimePath); let command = '';
+  const source = 'x = "{}";\n'.repeat(Math.floor(runtime.LIVE_SOURCE_MAX / 10));
+  const error = 'compile failed: ' + 'Unexpected token around line 9, column 2. '.repeat(70); // ~3000 bytes, like the runner's cut
+  await serve('live', process.pid, socket => socket.on('data', bytes => {
+    command += bytes.toString('utf8'); if (!command.endsWith('\n')) return;
+    // 2.5 s: longer than the 1.2 s inspect timeout, within the runner's job time
+    setTimeout(() => socket.end(JSON.stringify({protocol:4,pid:process.pid,op:'apply',request:'big-1',id:0,liveCode:true,runnerType:'yyc',outcome:'rejected',duplicate:false,code:'apply',sampledAt:Date.now(),error:error.slice(0,3000)}) + '\n'), 2500);
+  }), async () => {
+    const reply = await runtime.liveApply(process.pid, 'a'.repeat(32), 'big-1', 'gml_Script_scr_x', source);
+    assert.equal(reply.outcome, 'rejected');
+    assert.match(reply.error, /around line 9/);
+    const [op, nonce, request, target, body] = command.trimEnd().split(' ');
+    assert.deepEqual([op, nonce, request, target], ['apply', 'a'.repeat(32), 'big-1', '=gml_Script_scr_x']);
+    assert.equal(decodeURIComponent(body.slice(1)), source);
+  });
+});
+test('live-code apply reconciles a lost reply by request status and never re-applies (SYNTHETIC)', async () => {
+  const runtime = require(runtimePath); const commands = [];
+  await serve('live', process.pid, socket => { let line = ''; socket.on('data', bytes => {
+    line += bytes.toString('utf8'); if (!line.endsWith('\n')) return;
+    commands.push(line);
+    if (line.startsWith('apply ')) return socket.destroy(); // the reply is lost after the game applied it
+    socket.end(JSON.stringify({protocol:4,pid:process.pid,op:'status',request:'lost-1',id:9,liveCode:true,runnerType:'vm',outcome:'applied',duplicate:true,code:null,sampledAt:Date.now(),error:null}) + '\n');
+  }); }, async () => {
+    const reply = await runtime.liveApply(process.pid, 'a'.repeat(32), 'lost-1', 'gml_Object_obj_x_Step_0', 'x += 1;');
+    assert.equal(reply.outcome, 'applied'); assert.equal(reply.id, 9); assert.equal(reply.reconciled, true);
+    assert.equal(commands.filter(c => c.startsWith('apply ')).length, 1);
+    assert.equal(commands.at(-1), `status ${'a'.repeat(32)} lost-1\n`);
   });
 });
 test('rejects nonnumeric and out-of-range PID before opening any pipe', async () => {

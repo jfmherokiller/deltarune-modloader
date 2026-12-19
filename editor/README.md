@@ -38,12 +38,26 @@ install or inject a loader, launch a game, or modify any `data.win`.
 - Runtime Explorer: paged globals, instances grouped by object, typed builtin/dynamic
   fields, loaded-row filtering, manual refresh, and sample age. No mod folder needed.
 - A separate YYToolkit bridge, described in `runtime/README.md`: read-only inspection, opt-in
-  Tier B scalar writes, and (only after the runner reports `liveCode:true`) live GML replacement.
-  **Apply live** sends the active script or object-event buffer to the in-game compiler and patches
-  only the running process; it never saves the buffer. It asks once for per-connection authorization,
-  reports compiler errors in Output, and **Revert live** restores the original. Disconnect/reconnect
-  releases live replacements and never reapplies them; a five-second heartbeat lease also reverts
-  them if the Studio renderer or relay disappears unexpectedly.
+  Tier B scalar writes, and live GML replacement (ROADMAP 16) once the runner reports
+  `liveCode:true` (in-game compiler ready and code linking supported; verified on DELTARUNE's VM
+  and on Dwarf Eats Mountain's YYC runner).
+- **Apply live** compiles the active buffer in the game and replaces the running code; it never
+  saves the buffer, and saving never applies it. It asks once per connection for authorization.
+  - An object event file (`gml_Object_<obj>_<Event>_<n>.gml`) replaces that event's whole body.
+  - A 2.3+ script file replaces each top-level `function name(params) { ... }` it declares as the
+    body of `gml_Script_<name>`; parameters are bound from `argument[i]` (defaults when undefined).
+    A script without declarations is the body of `gml_Script_<file name>`.
+  - Refused before anything is sent: `.append`/`.prepend` fragments (Apply live needs the whole
+    body), `.patch` files, constructors, other top-level statements (`#macro`, `enum`, globals),
+    and bodies over 64 KiB.
+  - Compiler errors appear in Output with their line, and the line is marked in the editor.
+    Applying the same buffer again replaces the previous replacement instead of stacking.
+  - **Revert live** restores the original code of the active buffer's targets. Disconnecting
+    reverts everything that connection applied, a reconnect re-applies nothing, and a
+    five-second heartbeat lease makes the game revert by itself if Studio or the relay dies.
+  - The game thread is busy while it compiles (about a second for a first compile, less
+    afterwards); a reply that is lost or late is reconciled by request status, never by applying
+    again.
 - Live assets, arbitrary evaluation, and debugger control remain unsupported.
 
 This is not a full GameMaker IDE clone: no room canvas, docking/floating workspace

@@ -21,15 +21,22 @@ editor.setOptions({fontSize:13, showPrintMargin:false, tabSize:4, useSoftTabs:tr
   enableBasicAutocompletion:true, enableLiveAutocompletion:true});
 editor.session.setUseWorker(false);
 let writesEnabled=false, lastRuntimeSample=null;
-let liveAuthorized=false, liveReplacement=0, liveHeartbeatBusy=false;
+// Live replacements made through this connection: runner target -> {id, path}. One entry per
+// target: applying a buffer again replaces the previous replacement instead of stacking on it.
+let liveAuthorized=false, liveHeartbeatBusy=false, liveHeartbeatOk=0;
+const liveApplied=new Map();
+const LIVE_LEASE_MS=5000; // LiveLeaseMilliseconds in editor/runtime/source/LiveCode.hpp
+function liveForDoc(doc) { return doc ? [...liveApplied].filter(([,entry])=>entry.path===doc.path) : []; }
 function syncLiveControls() {
   const eligible=!!(connectedRuntime && lastRuntimeSample?.capabilities?.liveCode && active?.session && (active.file.kind==='script'||active.file.kind==='object'));
   $('#apply').disabled=!eligible;
-  $('#revert-live').disabled=!liveReplacement;
+  $('#revert-live').disabled=!(connectedRuntime && liveForDoc(active).length);
 }
-function liveTarget(doc) {
-  const base=doc.file.name.replace(/\.(?:gml|patch|diff)$/i,'').replace(/\.(?:append|prepend)$/i,'');
-  return doc.file.kind==='script' ? `gml_Script_${base.replace(/^gml_GlobalScript_/,'')}` : base;
+function forgetLive() { liveAuthorized=false; liveApplied.clear(); syncLiveControls(); }
+function annotateLive(doc, line, message) {
+  if(!doc?.session) return;
+  doc.session.setAnnotations(line ? [{row:line-1, column:0, type:'error', text:message}] : []);
+  if(line && active===doc) editor.gotoLine(line);
 }
 function runtimeWorkspaceMode() { return writesEnabled ? 'Runtime · writes enabled' : 'Runtime · read-only'; }
 function renderRuntimeDetails(sample) {
@@ -233,16 +240,70 @@ $('#open-mod').onclick=async()=>{
   try { await loadProject(await api.choose()); } catch(error) { report(error); }
 };
 $('#save').onclick=()=>save().catch(report);
+// While the game compiles a live apply its thread is busy, and on Linux the relay serves one
+// connection at a time: snapshot polls in that window are skipped rather than read as a lost game.
+let liveBusy=false, liveQuietUntil=0;
+function setLiveBusy(busy) { liveBusy=busy; liveQuietUntil=busy ? Infinity : Date.now()+2000; }
+async function revertLiveIds(runtime, ids) {
+  const failed=[];
+  for(const id of ids) {
+    try { const result=await api.revertLiveCode(runtime,id); if(result.outcome!=='applied') failed.push(`${id}: ${result.error || 'refused'}`); }
+    catch(error) { failed.push(`${id}: ${error.message || error}`); }
+  }
+  return failed;
+}
+// Apply live: compile the active buffer in the game and replace its target(s). Nothing is saved.
 $('#apply').onclick=async()=>{
+  if(liveBusy) return;
+  const doc=active, runtime=connectedRuntime;
+  setLiveBusy(true);
   try {
-    if(!active?.session || !connectedRuntime) throw new Error('Open a script or object event and connect to a compatible runner.');
-    if(!liveAuthorized) { if(!confirm('Apply this buffer to the running game? It is not saved to disk and will be reverted on disconnect.')) return; await api.authorizeLiveCode(connectedRuntime); liveAuthorized=true; }
-    const result=await api.applyLiveCode(connectedRuntime,liveTarget(active),active.session.getValue());
-    if(result.outcome!=='applied') throw new Error(result.error || 'Live apply was refused.');
-    liveReplacement=result.id; syncLiveControls(); log(`Applied live: ${liveTarget(active)} (replacement ${result.id}).`,'success');
+    if(!doc?.session || !runtime) throw new Error('Open a script or object event and connect to a compatible runner.');
+    let plan;
+    try { plan=RunnerLiveSource.prepare(doc.file, doc.session.getValue()); }
+    catch(error) { const line=RunnerLiveSource.errorLine(error.message); annotateLive(doc,line,error.message); throw new Error(`Apply live: ${error.message}`); }
+    if(!liveAuthorized) {
+      if(!confirm('Apply this buffer to the running game? It is compiled in the game and replaces the running code only; nothing is saved to disk. Disconnecting reverts it.')) return;
+      await api.authorizeLiveCode(runtime); liveAuthorized=true; liveHeartbeatOk=Date.now();
+    }
+    const applied=[];
+    for(const {target,source} of plan.targets) {
+      const result=await api.applyLiveCode(runtime,target,source);
+      if(result.outcome==='applied') { applied.push({target,id:result.id}); continue; }
+      // Undo the part of this batch that did apply; earlier replacements stay as they were.
+      const failed=await revertLiveIds(runtime,applied.map(entry=>entry.id).reverse());
+      if(failed.length) log(`Could not revert part of this apply (${failed.join('; ')}); disconnect to restore the original code.`,'error');
+      const line=RunnerLiveSource.errorLine(result.error);
+      annotateLive(doc,line,result.error || 'refused');
+      if(result.outcome==='unknown') throw new Error(`Apply live ${target}: ${result.error}`);
+      throw new Error(`Apply live ${target} failed${line ? ` (line ${line})` : ''}: ${result.error || 'refused'}`);
+    }
+    annotateLive(doc,0);
+    // The new replacements run now; drop the ones they supersede.
+    const superseded=applied.map(({target})=>liveApplied.get(target)?.id).filter(Boolean);
+    for(const {target,id} of applied) liveApplied.set(target,{id,path:doc.path});
+    const failed=await revertLiveIds(runtime,superseded);
+    if(failed.length) log(`Older live replacements could not be reverted (${failed.join('; ')}); they are reverted on disconnect.`,'error');
+    log(`Applied live: ${applied.map(({target,id})=>`${target} (#${id})`).join(', ')}. Not saved to disk.`,'success');
   } catch(error) { report(error); }
+  finally { setLiveBusy(false); syncLiveControls(); }
 };
-$('#revert-live').onclick=async()=>{ try { const result=await api.revertLiveCode(connectedRuntime,liveReplacement); if(result.outcome!=='applied') throw new Error(result.error || 'Live revert was refused.'); liveReplacement=0;syncLiveControls();log('Reverted live replacement.','success'); } catch(error) { report(error); } };
+$('#revert-live').onclick=async()=>{
+  if(liveBusy) return;
+  const runtime=connectedRuntime, entries=liveForDoc(active);
+  if(!runtime || !entries.length) return;
+  setLiveBusy(true);
+  try {
+    const failed=[];
+    for(const [target,{id}] of entries) {
+      const result=await api.revertLiveCode(runtime,id).catch(error=>({outcome:'unknown',error:error.message||String(error)}));
+      if(result.outcome==='applied') liveApplied.delete(target); else failed.push(`${target}: ${result.error || 'refused'}`);
+    }
+    if(failed.length) throw new Error(`Revert live failed for ${failed.join('; ')}`);
+    log(`Reverted live: ${entries.map(([target])=>target).join(', ')}.`,'success');
+  } catch(error) { report(error); }
+  finally { setLiveBusy(false); syncLiveControls(); }
+};
 $('#scope').onchange=renderTree; $('#resource-filter').oninput=renderTree;
 function showOutput(results) {
   $('#log').hidden=results; $('#results').hidden=!results;
@@ -310,7 +371,8 @@ function attach(runtime, sample, known) {
 }
 function startReconnect(runtime, error) {
   if(liveAuthorized) api.releaseLiveCode(runtime).catch(()=>{});
-  liveAuthorized=false; liveReplacement=0;
+  if(liveApplied.size) log('Connection lost: live replacements are reverted by the game (release or lease expiry) and are not re-applied.','error');
+  forgetLive();
   const pid=runtime.pid;
   ++runtimeSession;
   connectedPid=null; connectedRuntime=null; lastRuntimeSample=null;
@@ -356,8 +418,12 @@ async function reconnectTick() {
   } catch { /* not ready yet */ }
 }
 function disconnect(reason='Disconnected') {
-  if(connectedRuntime && liveAuthorized) api.releaseLiveCode(connectedRuntime).catch(error=>log(`Live revert could not be confirmed: ${error.message||error}`,'error'));
-  liveAuthorized=false; liveReplacement=0;
+  if(connectedRuntime && liveAuthorized) {
+    const count=liveApplied.size;
+    api.releaseLiveCode(connectedRuntime).then(()=>{ if(count) log(`Reverted ${count} live replacement(s) on disconnect.`,'success'); },
+      error=>log(`Live revert on disconnect could not be confirmed: ${error.message||error}. The game reverts it when the lease expires.`,'error'));
+  }
+  forgetLive();
   ++runtimeSession; ++connectionAttempt;
   connectedPid=null; connectedRuntime=null; lastRuntimeSample=null; reconnect=null;
   runtimeExplorer.disconnect(reason);
@@ -404,24 +470,30 @@ $('#connect').onclick=()=>{
 $('#runtime-dialog').addEventListener('close',()=>{ ++connectionAttempt; });
 $('#refresh-runtimes').onclick=refreshRuntimes;
 setInterval(async()=>{
-  if(polling || (connectedPid===null && !reconnect)) return;
+  if(polling || (connectedPid===null && !reconnect) || liveBusy) return;
   polling=true;
   try {
     if(reconnect) { await reconnectTick(); return; }
     const runtime=connectedRuntime, session=runtimeSession;
     try { const sample=await api.snapshot(runtime); if(session===runtimeSession && runtime===connectedRuntime) renderSnapshot(sample); }
-    catch(error) { if(session===runtimeSession && runtime===connectedRuntime) startReconnect(runtime,error); }
+    catch(error) { if(session===runtimeSession && runtime===connectedRuntime && Date.now()>=liveQuietUntil) startReconnect(runtime,error); }
   } finally { polling=false; }
 },1000);
 // A lease on the runner expires after five seconds. This heartbeat makes a renderer crash or
 // dropped relay connection restore the original code without trusting a reconnect to re-apply it.
 setInterval(async()=>{
-  if(liveHeartbeatBusy || !liveAuthorized || !liveReplacement || !connectedRuntime) return;
+  if(liveHeartbeatBusy || !liveAuthorized || !liveApplied.size || !connectedRuntime) return;
   const runtime=connectedRuntime; liveHeartbeatBusy=true;
   try {
     const result=await api.heartbeatLiveCode(runtime);
-    if(result.outcome!=='applied') throw new Error(result.error || 'Live replacement lease was not renewed.');
+    if(result.code==='session') throw new Error(result.error || 'session ended');
+    if(result.outcome==='applied') liveHeartbeatOk=Date.now();
+    else if(Date.now()-liveHeartbeatOk>=LIVE_LEASE_MS) throw new Error(result.error || 'not renewed');
   } catch(error) {
-    if(runtime===connectedRuntime) { liveAuthorized=false; liveReplacement=0; syncLiveControls(); report(new Error(`Live replacement lease lost: ${error.message||error}`)); }
+    // A single slow reply is tolerated; once a whole lease passes without renewal the game has
+    // reverted on its own, so the editor forgets the replacements too.
+    if(runtime===connectedRuntime && (/session/i.test(error.message||'') || Date.now()-liveHeartbeatOk>=LIVE_LEASE_MS)) {
+      forgetLive(); report(new Error(`Live replacement lease lost (${error.message||error}); the game restored the original code.`));
+    }
   } finally { liveHeartbeatBusy=false; }
 },1000);

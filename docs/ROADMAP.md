@@ -336,19 +336,21 @@ BepInEx sits on top of its runtime libraries.
     and UI. Live on VM: the panel showed 48 counted rows next to Tier B writes in one real
     Runner Studio connection on DELTARUNE Chapter 2 (task 64; record in
     [`editor/LIVE_INSPECTOR_PLAN.md`](../editor/LIVE_INSPECTOR_PLAN.md#combined-scripts--tier-b-session-roadmap-64)).
-    Not yet live on YYC, and YYC counts are bounded by GmScriptHooks' 64-detour pool
-    (`MaxYycObserved`); both are task 67.
+    Not yet live on YYC, and YYC counts are bounded to 64 scripts (`MaxYycCounted`); both are
+    task 67.
 
-16. **[feature] L: live code.** Once task 4 works, "Run GML" and "replace script" behind their own
-    capability, VM and YYC tested separately.
-    This is the editor's **Apply live** button (disabled today). Cards, all parked: t_fbc59e3f
-    (Apply live for GML) after t_23fb48ec (task 46), t_f4284c4a (task 42, done: the backend is
-    `gmlrt::ApplyLive`/`RevertLive`), t_ef468a92 (task 43),
-    t_122b9bb5 (task 44, done: names from the running game) and t_33d62c8a (Tier B writes);
-    t_d740db12 for sprites/sounds (liveAssets). **Implementation is in place pending the required
-    separate DELTARUNE VM and Dwarf Eats Mountain YYC acceptance runs:** `RunnerLive-<pid>` uses a
-    session nonce and the shared GmlRuntime, advertises `liveCode` only after compiler/linker readiness,
-    and Runner Studio exposes Apply/Revert without writing loose files.
+16. ~~**[feature] L: live code.**~~ **Done (2026-12-19, t_fbc59e3f):** Runner Studio's **Apply
+    live** compiles the active script or object-event buffer in the game (shared GmlRuntime, tasks
+    46 and 44) and replaces the running code (task 42; declarations, task 43); **Revert live**
+    restores it. `RunnerLive-<pid>` has its own nonce, explicit per-connection authorization,
+    request-status reconciliation (never re-sent), release on disconnect, a five-second heartbeat
+    lease and no re-apply on reconnect, and writes nothing to disk. `liveCode` is reported only
+    when the in-game compiler is ready and the runner links code. Verified live through the UI on
+    DELTARUNE (VM) and Dwarf Eats Mountain (YYC); rules and record in
+    [`editor/LIVE_INSPECTOR_PLAN.md`](../editor/LIVE_INSPECTOR_PLAN.md#tier-e-live-gml-replacement-roadmap-16).
+    Not covered: `.append`/`.prepend` fragments (no original source to combine with; live
+    decompilation is t_2d58092d), constructors, top-level `#macro`/`enum`. `liveAssets` stays
+    false: t_d740db12 (sprites/sounds).
 17. **[feature] M: arrays/structs, watches, freezes** (inspector tiers C/D).
 18. **[bug] S: unload safety.** The pipe workers are pinned until exit because YYToolkit's callback
     vector had no dispatch/removal synchronization (YYToolkit task 21). Task 21 is now fixed:
@@ -738,9 +740,12 @@ Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df76
 67. **[test] S: script panel on YYC, and counts past 64 scripts.** Task 15's Scripts tab is
     live-verified only on VM (task 64). Run it on a YYC game (Dwarf Eats Mountain) with Tier B
     writes in the same connection and check names, call counts and native addresses. On YYC,
-    counting goes through GmScriptHooks' detour pool (`MaxYycObserved = 64` in
-    `modloader/yyc_interop/include/script_hooks.hpp`), so a game with more hot scripts shows at
-    most 64 counted rows. Decide whether to grow the pool, count on demand for the visible or
+    counting goes through GmScriptHooks' detour pool (`MaxYycObserved = 128` in
+    `modloader/yyc_interop/include/script_hooks.hpp`, of which counting takes at most
+    `MaxYycCounted = 64` so script replacements keep free slots; task 16), so a game with more
+    hot scripts shows at most 64 counted rows. Since task 16 RunnerEditor enables counting in the
+    first game-thread callback: creating the detours in `ModuleInitialize` deadlocked on YYC.
+    Decide whether to grow the pool, count on demand for the visible or
     filtered rows, or mark the list as capped in the panel. No card yet.
 
 ## What goes upstream (proposed policy)

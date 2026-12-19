@@ -75,7 +75,10 @@ namespace gm
 	using Replacement = yyc::vm::Replacement;
 	enum class Runner { Unknown, VM, YYC };
 
-	constexpr size_t MaxYycObserved = 64;
+	constexpr size_t MaxYycObserved = 128;
+	// Call counting (EnableCallCounting) on YYC takes at most this many of the pool's slots, so
+	// observers, post-hooks and replacements (gmlrt::ApplyLive of a script) always find one.
+	constexpr size_t MaxYycCounted = 64;
 	constexpr const char* InterfaceName = "GmScriptHooks";
 	constexpr short InterfaceMajor = 1, InterfaceMinor = 3;
 
@@ -355,7 +358,7 @@ namespace gm
 			// named script entries; the panel sees the same counter API on both runners.
 			Aurie::AurieStatus result = Aurie::AURIE_SUCCESS;
 			yyc::Functions().ForEach([&](const yyc::Function& f) {
-				if (!strncmp(f.name, "gml_Script_", 11) && s.used < MaxYycObserved && AurieSuccess(result)) result = LocalObserve(f.name, count, nullptr);
+				if (!strncmp(f.name, "gml_Script_", 11) && s.used < MaxYycCounted && AurieSuccess(result)) result = LocalObserve(f.name, count, nullptr);
 			});
 			if (AurieSuccess(result)) s.counting = true;
 			return result;

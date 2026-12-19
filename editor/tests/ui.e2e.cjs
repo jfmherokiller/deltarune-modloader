@@ -10,7 +10,7 @@ const { launchStudio, settle, CLOSE_TIMEOUT_MS } = require('../scripts/studio-au
 
 // Both endpoints are synthetic fixtures; no game is installed or launched.
 async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine prefix (relay registry) identity
-  const state = { room:'SYNTHETIC_fixture_room', revision:1, error:null, delay:0, capability:true, liveCode:false, commands:[], liveCommands:[], sockets:new Set(), held:null, globalCount:66, pageSize:{globals:64,instances:64,instance:64} };
+  const state = { room:'SYNTHETIC_fixture_room', revision:1, error:null, delay:0, capability:true, liveCode:false, commands:[], liveCommands:[], liveApplies:[], liveNext:16, sockets:new Set(), held:null, globalCount:66, pageSize:{globals:64,instances:64,instance:64} };
   const field = (name,type,value,source='dynamic') => ({name,type,value,source,readOnly:true});
   const globals = () => [
     field('fixture_revision','int32',String(state.revision)),
@@ -50,8 +50,17 @@ async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine p
     socket.on('error',()=>{});
     let line=''; socket.on('data', bytes => {
       line += bytes.toString('utf8'); if(!line.includes('\n')) return;
-      const [op, nonce, request] = line.trim().split(' '); state.liveCommands.push(line);
-      const base={protocol:4,pid,op,request:request ?? null,id:op==='apply'?17:0,liveCode:state.liveCode,runnerType:'vm',outcome:'applied',duplicate:false,error:null};
+      const [op, nonce, request, target, source] = line.trim().split(' '); state.liveCommands.push(line);
+      const decoded=text=>decodeURIComponent((text || '=').slice(1));
+      const base={protocol:4,pid,op,request:request ?? null,id:0,liveCode:state.liveCode,runnerType:'vm',outcome:'applied',duplicate:false,code:null,error:null};
+      if(op==='apply') {
+        state.liveApplies.push({target:decoded(target),source:decoded(source)});
+        // like the in-game compiler: a syntax error is reported with its line
+        const bad=decoded(source).split('\n').findIndex(text=>text.includes('syntax error'));
+        if(bad>=0) Object.assign(base,{outcome:'rejected',code:'apply',error:`compile failed: Unexpected token around line ${bad+1}, column 1`});
+        else base.id=++state.liveNext;
+      }
+      if(op==='revert') base.id=Number(target);
       socket.end(JSON.stringify(op==='session' ? {...base,request:null,nonce:'a'.repeat(32)} : base)+'\n');
     });
   });
@@ -353,29 +362,73 @@ test('desktop starts with an honest disconnected state and local-only renderer',
   }
 });
 
-test('Apply live authorizes, applies the active event buffer, and reverts without saving it', {timeout:30000}, async()=>{
+test('Apply live authorizes, applies the active event buffer, and reverts without saving it', {timeout:45000}, async()=>{
   const root=await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(),'runner-live-ui-'));
-  const relative='code/gml_Object_obj_fixture_Step_0.gml';
-  await fs.mkdir(path.join(root,'code')); await fs.writeFile(path.join(root,relative),'value = 1;\n');
+  const event='code/gml_Object_obj_fixture_Step_0.gml', fragment='code/gml_Object_obj_fixture_Draw_0.append.gml', script='code/gml_GlobalScript_scr_fixture.gml';
+  await fs.mkdir(path.join(root,'code')); await fs.writeFile(path.join(root,event),'value = 1;\n');
+  await fs.writeFile(path.join(root,fragment),'draw_text(0, 0, "x");\n');
+  await fs.writeFile(path.join(root,script),'// fixture\nfunction scr_fixture(_a, _b = 2)\n{\n    return _a + _b;\n}\n');
   const fixture=await syntheticInspector(); fixture.state.liveCode=true; let ui;
+  const log=page=>page.locator('#log').innerText();
+  const until=(page,text)=>page.waitForFunction(t=>document.querySelector('#log').textContent.includes(t),text,{timeout:5000});
   try {
     ui=await launchFixture([`--workspace=${root}`]); const {page}=ui;
-    await page.locator(`[data-path="${relative}"]`).click();
+    await page.locator(`[data-path="${event}"]`).click();
+    assert.equal(await page.locator('#apply').isDisabled(),true,'disabled until a liveCode runner is connected');
     await connectFixture(page,fixture.pid);
     await page.waitForFunction(()=>!document.querySelector('#apply').disabled);
-    await page.evaluate(()=>ace.edit('code-editor').setValue('value = 2;\n',-1));
+    assert.equal(await page.locator('#revert-live').isDisabled(),true);
+    // A compile error: nothing applied, the error and its line are shown, the editor marks the line.
+    await page.evaluate(()=>ace.edit('code-editor').setValue('value = 2;\nsyntax error here\n',-1));
     page.once('dialog',dialog=>dialog.accept());
     await page.getByRole('button',{name:'Apply live',exact:true}).click();
-    await page.waitForTimeout(500);
-    assert.match(await page.locator('#log').innerText(),/Applied live:/);
+    await until(page,'failed (line 2)');
+    assert.deepEqual(await page.evaluate(()=>ace.edit('code-editor').session.getAnnotations().map(a=>[a.row,a.type])),[[1,'error']]);
+    assert.equal(await page.locator('#revert-live').isDisabled(),true);
+    // Fixed buffer: applied as the event's whole body; the file on disk is untouched.
+    await page.evaluate(()=>ace.edit('code-editor').setValue('value = 2;\n',-1));
+    await page.getByRole('button',{name:'Apply live',exact:true}).click(); // authorized once per connection: no second dialog
+    await until(page,'Applied live: gml_Object_obj_fixture_Step_0 (#17)');
     assert.match(fixture.state.liveCommands.join(''),/^session\napply a{32} /);
-    assert.equal(await fs.readFile(path.join(root,relative),'utf8'),'value = 1;\n');
+    assert.deepEqual(fixture.state.liveApplies.at(-1),{target:'gml_Object_obj_fixture_Step_0',source:'value = 2;\n'});
+    assert.equal(await fs.readFile(path.join(root,event),'utf8'),'value = 1;\n');
+    assert.deepEqual(await page.evaluate(()=>ace.edit('code-editor').session.getAnnotations()),[]);
+    // Applying again replaces the previous replacement instead of stacking on it.
+    await page.evaluate(()=>ace.edit('code-editor').setValue('value = 3;\n',-1));
+    await page.getByRole('button',{name:'Apply live',exact:true}).click();
+    await until(page,'(#18)');
+    assert.match(fixture.state.liveCommands.at(-1),/^revert a{32} \S+ 17\n$/);
+    // The heartbeat keeps the lease while a replacement is active.
+    await page.waitForTimeout(2200);
+    assert.ok(fixture.state.liveCommands.some(c=>c.startsWith('heartbeat ')));
     await page.getByRole('button',{name:'Revert live',exact:true}).click();
-    await page.waitForFunction(()=>document.querySelector('#log').textContent.includes('Reverted live replacement.'));
-    assert.match(fixture.state.liveCommands.join(''),/revert a{32} /);
+    await until(page,'Reverted live: gml_Object_obj_fixture_Step_0');
+    assert.match(fixture.state.liveCommands.at(-1),/^revert a{32} \S+ 18\n$/);
+    assert.equal(await page.locator('#revert-live').isDisabled(),true);
+    // A fragment is refused locally: nothing is sent.
+    const sent=fixture.state.liveCommands.length;
+    await page.locator(`[data-path="${fragment}"]`).click();
+    await page.getByRole('button',{name:'Apply live',exact:true}).click();
+    await until(page,'fragments cannot be applied live');
+    assert.equal(fixture.state.liveCommands.length,sent);
+    // A 2.3 script: the function's body goes to gml_Script_<name>, parameters bound from argument[i].
+    await page.locator(`[data-path="${script}"]`).click();
+    await page.getByRole('button',{name:'Apply live',exact:true}).click();
+    await until(page,'Applied live: gml_Script_scr_fixture');
+    const applied=fixture.state.liveApplies.at(-1);
+    assert.equal(applied.target,'gml_Script_scr_fixture');
+    assert.match(applied.source,/^\n\nvar _a = argument_count > 0 \? argument\[0\] : undefined; var _b = .*if \(is_undefined\(_b\)\) _b = \(2\);\n    return _a \+ _b;\n$/);
+    // Disconnect releases (reverts) everything this connection applied; reconnect re-applies nothing.
     await page.getByRole('button',{name:'Disconnect',exact:true}).click();
-    await page.waitForTimeout(200);
-  } finally { await settle(ui?.close, fixture.close, ()=>fs.rm(root,{recursive:true,force:true})); }
+    await until(page,'Reverted 1 live replacement(s) on disconnect.');
+    assert.match(fixture.state.liveCommands.at(-1),/^release a{32} /);
+    const afterRelease=fixture.state.liveCommands.length;
+    await connectFixture(page,fixture.pid);
+    await page.waitForTimeout(1500);
+    assert.equal(fixture.state.liveCommands.length,afterRelease,'reconnect sends no live commands');
+    assert.equal(await page.locator('#revert-live').isDisabled(),true);
+    assert.doesNotMatch(await log(page),/Live replacement lease lost/);
+  } finally { if(ui) await ui.close(); await fixture.close(); await fs.rm(root,{recursive:true,force:true}); }
 });
 
 // Replace dialog.showMessageBoxSync in the main process: every call is counted and answered with

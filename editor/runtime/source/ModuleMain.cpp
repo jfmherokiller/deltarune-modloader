@@ -71,7 +71,7 @@ static void Sample() {
     sample.writeScalars = g_MutateStarted && ScalarBackendFor(g_RunnerType) != nullptr;
     // Do not advertise until this exact runner can link code and its in-process compiler is ready.
     std::string liveError;
-    sample.liveCode = g_Live && g_LiveWriter && gmlrt::CompilerState() == gmlrt::CompilerReady && gmlrt::Ready(liveError);
+    sample.liveCode = g_Live && g_LiveWriter && GmlRuntimeLiveBackend().Ready(liveError);
     sample.events = g_Events.load(std::memory_order_relaxed);
     RValue room, name;
     if (AurieSuccess(g_Yytk->GetBuiltin("room", nullptr, NULL_INDEX, room)) &&
@@ -98,6 +98,18 @@ static bool SampleProtected() {
 static void Serve(InspectorBridge* bridge);
 static void ServeMutations();
 static void ServeLive();
+static bool g_DeferredInit = false, g_StartCompiler = false;
+// Hooks and the CLR start on the game thread, never in ModuleInitialize: there the game's main
+// thread already runs, and on YYC call counting creates up to 64 inline detours. Aurie freezes
+// the other threads while it creates a hook; with the main thread frozen inside a heap
+// allocation (steam_api) that deadlocked this plugin's init in about one launch in three
+// (Dwarf Eats Mountain, Wine 11). The CLR starts after the hooks so its start-up threads are not
+// frozen mid-allocation either.
+static void DeferredInit() {
+    g_DeferredInit = true;
+    gm::EnableCallCounting();
+    if (g_StartCompiler) gmlrt::StartCompiler();
+}
 static void CodeCallback(FWCodeEvent&) {
     if (g_Stopping.load(std::memory_order_acquire) || g_InCallback) return;
     const DWORD current = GetCurrentThreadId();
@@ -109,6 +121,7 @@ static void CodeCallback(FWCodeEvent&) {
         g_ActiveCallbacks.fetch_sub(1); return;
     }
     g_InCallback = true;
+    if (!g_DeferredInit) DeferredInit();
     g_Events.fetch_add(1, std::memory_order_relaxed);
     const uint64_t now = GetTickCount64();
     if (!g_TelemetryFault && (!g_LastSample || now - g_LastSample >= 250)) {
@@ -161,7 +174,7 @@ static void ServeMutations() {
 }
 static void ServeLive() {
     if (auto job = g_Live->Take()) {
-        try { g_Live->Complete(job, EncodeLiveResponse(g_LiveWriter->Handle(g_Yytk, g_RunnerType, job->live))); }
+        try { g_Live->Complete(job, EncodeLiveResponse(g_LiveWriter->Handle(g_RunnerType, job->live, GetTickCount64()))); }
         catch (...) { job->stage.store(InspectJob::Expired); SetEvent(job->done); }
     }
 }
@@ -188,8 +201,13 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
     // owner still permits the read-only bridge, but cannot advertise any script counts.
     if (!AurieSuccess(gm::Init(Module, g_Yytk))) return AURIE_MODULE_DEPENDENCY_NOT_RESOLVED;
     // Attach to the process-wide compiler/replacement runtime; another plugin may already own it.
-    if (!AurieSuccess(gmlrt::Init(Module, g_Yytk))) return AURIE_MODULE_DEPENDENCY_NOT_RESOLVED;
-    gm::EnableCallCounting();
+    // Optional: without it (an incompatible owner) inspection and writes still work, and the
+    // bridge simply never reports liveCode.
+    gmlrt::Options runtimeOptions;
+    runtimeOptions.startCompiler = false;
+    const bool gmlRuntime = AurieSuccess(gmlrt::Init(Module, g_Yytk, runtimeOptions));
+    g_StartCompiler = gmlRuntime;
+    // Call counting and the compiler start in the first game-thread callback (DeferredInit).
     // Framework interface lookup/registration occur in Aurie's init context. All
     // runner data reads, RValue construction/destruction and conversions are callback-only.
     HMODULE self = nullptr;
@@ -213,9 +231,13 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
                 g_Writer = new ScalarWriter(nonce);
                 g_Mutate = new InspectorBridge(InspectorChannel::Mutate);
                 g_MutateStarted = g_Mutate->Start();
-                g_LiveWriter = new LiveCodeWriter(nonce);
-                g_Live = new InspectorBridge(InspectorChannel::Live);
-                if (!g_Live->Start()) { delete g_Live; g_Live = nullptr; }
+                // Live code gets its own nonce: a scalar-write session never authorizes code.
+                std::string liveNonce;
+                if (gmlRuntime && RandomNonce(liveNonce)) {
+                    g_LiveWriter = new LiveCodeWriter(liveNonce, GmlRuntimeLiveBackend());
+                    g_Live = new InspectorBridge(InspectorChannel::Live);
+                    if (!g_Live->Start()) { delete g_Live; g_Live = nullptr; }
+                }
                 if (!g_MutateStarted) { delete g_Mutate; g_Mutate = nullptr; }
             }
         } catch (...) { g_MutateStarted = false; }

@@ -398,15 +398,60 @@ Edge cases:
 
 ## Tier E: live GML replacement (ROADMAP 16)
 
-`RunnerLive-<pid>` is a separate, user-only pipe and relay channel. Its session nonce is obtained
-only after the bridge reports `liveCode:true`, which requires both a runner capable of linking code
-and a ready in-game compiler. It accepts only an existing script or `gml_*` code-entry target plus a
-bounded GML body; there is no arbitrary native/eval endpoint. Apply compiles through the shared
-`GmlRuntime`, then calls `ApplyLive`; Revert calls `RevertLive`. A release on disconnect reverts all
-replacements made by that connection; additionally, an applied replacement has a five-second lease
-renewed by the renderer once per second, so a renderer crash or lost relay reverts it without
-trusting a reconnect. Reconnect never restores a replacement. Timeouts are reconciled by request
-ID/status and are never replayed. `liveAssets` remains false.
+`RunnerLive-<pid>` is a separate, user-only pipe and relay channel (grammar:
+`runtime/README.md`, "Live code channel"). Its own per-process nonce is handed out by `session`,
+and Runner Studio asks for it only after explicit authorization (one dialog per connection) and
+only while the bridge reports `liveCode:true`, which requires a runner able to link code and a
+ready in-game compiler. It accepts only an existing script or `gml_*` code-entry target plus a
+GML body of at most 64 KiB; there is no arbitrary native/eval endpoint. Apply compiles through
+the shared `GmlRuntime`, then calls `ApplyLive`; Revert calls `RevertLive`, and only for IDs this
+session applied.
+
+Rules:
+
+- **Nothing on disk.** Apply live sends the editor buffer; Save stays separate in both directions.
+- **What a buffer becomes** (`ui/live-source.js`): an object event file is the event's body; each
+  top-level `function` of a 2.3 script becomes the body of `gml_Script_<name>` (parameters bound
+  from `argument[i]`, line numbers kept); fragments, patches, constructors and other top-level
+  statements are refused before anything is sent.
+- **Revert.** Revert live undoes the active buffer's replacements. Applying a buffer again replaces
+  its previous replacement (new one first, then the old one is reverted).
+- **Disconnect reverts; reconnect never re-applies.** Disconnect sends `release`. A connection
+  loss, a killed Studio or a dead relay is covered by the lease: without a heartbeat (sent once a
+  second) for five seconds of game-thread time the game reverts everything that session applied.
+  Game-thread stalls (a load hitch, the compile itself) are not counted against the editor, and
+  the editor tolerates single late heartbeat replies within the lease.
+- **Unknown outcomes.** A lost or late reply is reconciled with `status <request id>`; a request
+  is never re-sent. `notFound` means it never reached the game thread. If the status is unknown
+  too, Output says so and tells the user that disconnecting restores the original code.
+- **Compile errors** come back as Underanalyzer's text (cut to 3000 bytes); Output shows the line
+  and the editor marks it.
+- `liveAssets` remains false (separate card t_d740db12).
+
+### Tier E verification (2026-12-19, t_fbc59e3f)
+
+`editor/tests/live/apply-live.cjs` drives the real Runner Studio UI against a running game: a
+syntax error (Output names line 2, editor annotation), Apply live of an edited event (the edit
+bumps a global counter and draws a visible marker), Apply live of a 2.3 script file whose
+function has a defaulted parameter, Revert live, Apply + Disconnect (auto-revert), reconnect
+(nothing re-applied), and Apply + killing Studio (lease expiry). The workspace file was unchanged
+afterwards. Both installs were backed up, restored and md5-diffed (identical).
+
+| Runner | Targets | Result |
+|---|---|---|
+| DELTARUNE launcher, VM, Proton | `gml_Object_obj_ui_version_Draw_0` (version text drawn lime with a marker, edited from the launcher's own code), `gml_Script_get_version` | pass: counter 1→39 while applied, frozen after Revert, Disconnect and reconnect; the script returned `LIVE:dflt:0`; lease revert after 6.7 s; screenshots show the edited and the original text |
+| Dwarf Eats Mountain, YYC, Wine 11.23 | `gml_Object_oGUI_Draw_64` (YYC has no source: the buffer replaces the compiled event, hiding part of the HUD and drawing a marker), `gml_Script_loc` | pass: counter 34→146 while applied, frozen afterwards; the script returned `LIVE:probe:dflt:1`; lease revert after 7.6 s; screenshots show the replaced and the restored HUD |
+
+Found and fixed during the YYC run:
+
+- `gm::Replace` of a script failed with `AURIE_INSUFFICIENT_MEMORY`: Scripts-panel call counting
+  had taken all 64 YYC detour slots. The pool is now 128 and counting takes at most 64
+  (`MaxYycCounted` in `script_hooks.hpp`).
+- RunnerEditor's init hung in about one launch in three on Dwarf Eats Mountain: it created the
+  YYC call-counting detours in `ModuleInitialize` while the game's main thread already ran, and
+  Aurie froze that thread inside a heap allocation (winedbg backtraces). Call counting and the CLR
+  start now run in the first game-thread callback; afterwards 12/12 launches initialized and 8/8
+  more had advancing events and `liveCode:true`.
 
 ## Combined Scripts + Tier B session (ROADMAP 64)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux counterpart of build.bat: clang-cl + lld-link. `build.sh test` builds the five native
+# Linux counterpart of build.bat: clang-cl + lld-link. `build.sh test` builds the six native
 # test executables and runs them under wine (WINE=... to pick another binary).
 cd "$(dirname "$0")"
 source ../../tools/clang-cl-env.sh
@@ -17,13 +17,13 @@ if [[ "${1:-}" == test ]]; then
         trap 'rm -rf "$RUNNER_STUDIO_RUNTIME_DIR"' EXIT
     fi
     run() { echo "== $1"; WINEDEBUG=-all "$WINE" "build/$1"; }
-    "${CXX[@]}" /std:c++20 tests/native.cpp source/RuntimeBridge.cpp source/TcpRelay.cpp source/InspectorBridge.cpp tests/livecode-stub.cpp \
+    "${CXX[@]}" /std:c++20 tests/native.cpp source/RuntimeBridge.cpp source/TcpRelay.cpp source/InspectorBridge.cpp source/LiveCode.cpp \
         source/InspectorProtocol.cpp source/ScalarWrite.cpp source/InspectorValue.cpp /Fe:build/native-tests.exe /link "${LINKCOMMON[@]}" "${LIBS[@]}"
     run native-tests.exe
     "${CXX[@]}" /std:c++20 tests/inspector.cpp source/InspectorProtocol.cpp source/InspectorValue.cpp \
         /Fe:build/inspector-tests.exe /link "${LINKCOMMON[@]}"
     run inspector-tests.exe
-    "${CXX[@]}" /std:c++20 tests/inspector-transport.cpp source/InspectorBridge.cpp tests/livecode-stub.cpp \
+    "${CXX[@]}" /std:c++20 tests/inspector-transport.cpp source/InspectorBridge.cpp source/LiveCode.cpp \
         source/InspectorProtocol.cpp source/ScalarWrite.cpp source/InspectorValue.cpp source/RuntimeBridge.cpp source/TcpRelay.cpp /Fe:build/inspector-transport-tests.exe /link "${LINKCOMMON[@]}" "${LIBS[@]}"
     run inspector-transport-tests.exe
     "${CXX[@]}" /std:c++20 /I tests/fake tests/inspector-sampler.cpp source/InspectorSampler.cpp source/InspectorValue.cpp \
@@ -32,6 +32,9 @@ if [[ "${1:-}" == test ]]; then
     "${CXX[@]}" /std:c++20 /I tests/fake tests/scalar-write.cpp source/ScalarWriter.cpp source/ScalarWrite.cpp source/InspectorSampler.cpp \
         source/InspectorValue.cpp source/InspectorProtocol.cpp source/RuntimeBridge.cpp /Fe:build/scalar-write-tests.exe /link "${LINKCOMMON[@]}" advapi32.lib
     run scalar-write-tests.exe
+    "${CXX[@]}" /std:c++20 tests/live-code.cpp source/LiveCode.cpp source/RuntimeBridge.cpp \
+        /Fe:build/live-code-tests.exe /link "${LINKCOMMON[@]}" "${LIBS[@]}"
+    run live-code-tests.exe
     exit 0
 fi
 # Stage CURRENT fork headers only within editor/runtime; do not mutate the sample plugin.
@@ -44,7 +47,7 @@ cp "$YY/include/FunctionWrapper/FunctionWrapper.hpp" build/include/FunctionWrapp
 git -C ../../external/YYToolkit rev-parse HEAD > build/YYTK_SOURCE_COMMIT.txt
 "${CXX[@]}" /std:c++latest /LD /DNDEBUG /DYYTK_DEFINE_INTERNAL=0 /I build/include /I ../../modloader/yyc_interop/include /I ../../modloader/include \
     source/ModuleMain.cpp source/RuntimeBridge.cpp source/InspectorBridge.cpp source/InspectorProtocol.cpp \
-    source/InspectorValue.cpp source/InspectorSampler.cpp source/ScalarWrite.cpp source/ScalarWriter.cpp source/LiveCode.cpp source/TcpRelay.cpp \
+    source/InspectorValue.cpp source/InspectorSampler.cpp source/ScalarWrite.cpp source/ScalarWriter.cpp source/LiveCode.cpp source/LiveBackend.cpp source/TcpRelay.cpp \
     ../../modloader/gml_runtime/source/GmlRuntime.cpp ../../modloader/gml_runtime/source/ClrHost.cpp build/include/YYToolkit/YYTK_Shared_Types.cpp \
     /link "${LINKCOMMON[@]}" /OUT:build/RunnerEditor.dll /IMPLIB:build/RunnerEditor.lib /PDB:build/RunnerEditor.pdb \
     /DEBUG /INCREMENTAL:NO "${LIBS[@]}"

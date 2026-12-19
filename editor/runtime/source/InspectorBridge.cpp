@@ -157,7 +157,7 @@ unsigned __stdcall InspectorBridge::Worker(void* context) {
             if (!ReadLine(s.pipe,s.stop,s.ioEvent,RequestLimit(s.channel),line) ||
                 !(live ? ParseLiveRequest(line, job->live) : mutate ? ParseMutateRequest(line, job->mutate) : ParseInspectRequest(line, request))) { DisconnectNamedPipe(s.pipe); continue; }
             request.addresses = s.channel == InspectorChannel::CheatEngine;
-            job->request = request; job->deadline = GetTickCount64() + 650;
+            job->request = request; job->deadline = GetTickCount64() + (live ? LiveJobMilliseconds : 650);
             bool queued = false;
             AcquireSRWLockExclusive(&s.lock);
             if (s.pending && s.pending->stage.load() != InspectJob::Dispatched) s.pending.reset();

@@ -52,6 +52,7 @@ async function relayFor(pid, scope = defaultScope(pid)) {
       const newline = head.indexOf(10);
       if (newline < 0) { if (head.length > 256) client.destroy(); return; }
       client.off('data', onData);
+      client.pause(); // hold later chunks of a large request until the upstream pipe is connected
       const match = /^RUNNER-RELAY\/1 ([0-9a-f]{64}) (ping|snapshot|inspect|mutate|live)$/.exec(head.subarray(0, newline).toString());
       if (match && match[1] === state.token && match[2] === 'ping') {
         if (head.length !== newline + 1) return client.destroy();

@@ -199,7 +199,7 @@ function validateInspector(value, pid, kind, target, offset) {
   }
   return value;
 }
-async function readFrame(runtime, channel, maxBytes, validateFrame, request) {
+async function readFrame(runtime, channel, maxBytes, validateFrame, request, timeoutMs = TIMEOUT_MS) {
   const ref = runtimeRef(runtime);
   const pid = ref.pid;
   const started = performance.now();
@@ -217,7 +217,7 @@ async function readFrame(runtime, channel, maxBytes, validateFrame, request) {
     let data = Buffer.alloc(0);
     let settled = false;
     const timer = setTimeout(() => finish(new Error('Runtime snapshot timed out')),
-      Math.max(0, TIMEOUT_MS - (performance.now() - started)));
+      Math.max(0, timeoutMs - (performance.now() - started)));
     function finish(error, value) {
       if (settled) return;
       settled = true;
@@ -367,11 +367,16 @@ async function discover() {
   } finally { clearTimeout(timer); }
 }
 function liveField(text) { return mutateField(text); }
+// Mirrors editor/runtime/source/LiveCode.hpp: a 64 KiB body, percent-encoded, in one request line;
+// compiler errors are cut to 3000 bytes by the runner. An apply compiles on the game thread, so it
+// gets the runner's job time (LiveJobMilliseconds) plus transport slack instead of TIMEOUT_MS.
+const LIVE_SOURCE_MAX = 65536, LIVE_MAX_REQUEST = 3 * LIVE_SOURCE_MAX + 512, LIVE_ERROR_MAX = 3100, LIVE_TIMEOUT_MS = 8000;
 function validateLiveReply(value, pid, request, ops) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 4 || value.pid !== pid || !ops.includes(value.op) ||
       value.request !== request || typeof value.liveCode !== 'boolean' || !['vm','yyc','unknown'].includes(value.runnerType) ||
       !Number.isInteger(value.id) || value.id < 0 || typeof value.duplicate !== 'boolean' ||
-      !['applied','rejected','unknown'].includes(value.outcome) || !(value.error === null || boundedText(value.error))) throw new Error('Invalid live-code reply protocol/schema');
+      !['applied','rejected','unknown'].includes(value.outcome) || !(value.code === null || boundedText(value.code, 32)) ||
+      !(value.error === null || boundedText(value.error, LIVE_ERROR_MAX))) throw new Error('Invalid live-code reply protocol/schema');
   return value;
 }
 async function liveCommand(runtime, nonce, request, op, target, source, id) {
@@ -379,22 +384,22 @@ async function liveCommand(runtime, nonce, request, op, target, source, id) {
   if (!NONCE.test(nonce) || !REQUEST_ID.test(request)) throw new TypeError('Invalid live-code session or request ID');
   let line;
   if (op === 'apply') {
-    if (!boundedText(target,256) || !target || !boundedText(source,512)) throw new TypeError('Invalid live-code target or source');
+    if (!boundedText(target,256) || !target || !boundedText(source,LIVE_SOURCE_MAX)) throw new TypeError('Invalid live-code target or source');
     line=`apply ${nonce} ${request} ${liveField(target)} ${liveField(source)}\n`;
   } else if (op === 'revert') {
     if (!Number.isInteger(id)||id<1) throw new TypeError('Invalid live replacement ID'); line=`revert ${nonce} ${request} ${id}\n`;
   } else if (op === 'release' || op === 'heartbeat' || op === 'status') line=`${op} ${nonce} ${request}\n`;
   else throw new TypeError('Invalid live-code operation');
-  // The runner uses a fixed 2 KiB request frame. Bound the encoded form, not merely source text.
-  if(Buffer.byteLength(line)>2048) throw new TypeError('Live-code request is too large');
-  return readFrame(ref,'live',MUTATE_MAX_BYTES,value=>validateLiveReply(value,ref.pid,request,[op]),line);
+  // Bound the encoded form, not merely the source text.
+  if(Buffer.byteLength(line)>LIVE_MAX_REQUEST) throw new TypeError('Live-code request is too large');
+  return readFrame(ref,'live',MUTATE_MAX_BYTES,value=>validateLiveReply(value,ref.pid,request,[op]),line,op==='apply'||op==='revert'||op==='release'?LIVE_TIMEOUT_MS:TIMEOUT_MS);
 }
 async function liveStatus(runtime, nonce, request) {
   return liveCommand(runtime, nonce, request, 'status');
 }
 async function confirmedLiveCommand(runtime, nonce, request, op, target, source, id) {
   // Input validation is local and must not be converted into an uncertain runner outcome.
-  if(op === 'apply' && (!boundedText(target,256) || !target || !boundedText(source,512))) throw new TypeError('Invalid live-code target or source');
+  if(op === 'apply' && (!boundedText(target,256) || !target || !boundedText(source,LIVE_SOURCE_MAX))) throw new TypeError('Invalid live-code target or source');
   if(op === 'revert' && (!Number.isInteger(id) || id < 1)) throw new TypeError('Invalid live replacement ID');
   let first, failure;
   try { first=await liveCommand(runtime,nonce,request,op,target,source,id); }
@@ -414,11 +419,11 @@ async function liveSession(runtime) {
   return readFrame(ref, 'live', MUTATE_MAX_BYTES, value => {
     if (!value || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 4 || value.pid !== ref.pid || value.op !== 'session' ||
         !(value.nonce === null || NONCE.test(value.nonce)) || typeof value.liveCode !== 'boolean' ||
-        !['vm', 'yyc', 'unknown'].includes(value.runnerType) || !(value.error === null || boundedText(value.error))) throw new Error('Invalid live-code session protocol/schema');
+        !['vm', 'yyc', 'unknown'].includes(value.runnerType) || !(value.error === null || boundedText(value.error, LIVE_ERROR_MAX))) throw new Error('Invalid live-code session protocol/schema');
     return value;
   }, 'session\n');
 }
-module.exports = { discover, snapshot, inspect, registryDir, registryEntry, session, writeScalar, writeStatus, writeLine, liveSession,
+module.exports = { discover, snapshot, inspect, registryDir, registryEntry, session, writeScalar, writeStatus, writeLine, liveSession, LIVE_SOURCE_MAX,
   liveApply: (runtime, nonce, request, target, source) => confirmedLiveCommand(runtime, nonce, request, 'apply', target, source),
   liveRevert: (runtime, nonce, request, id) => confirmedLiveCommand(runtime, nonce, request, 'revert', '', '', id),
   liveRelease: (runtime, nonce, request) => confirmedLiveCommand(runtime, nonce, request, 'release'),
