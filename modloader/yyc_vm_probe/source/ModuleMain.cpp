@@ -69,10 +69,10 @@ static void RunProgram(CInstance* self, const char* label, const std::vector<uin
 {
 	auto* bytecode = new uint32_t[words.size()];
 	memcpy(bytecode, words.data(), words.size() * 4);
-	auto* vmbuf = new (std::align_val_t(16)) unsigned char[gmlo::kVmBufferSize]();
+	auto* vmbuf = gmlo::AllocZeroAligned16(gmlo::kVmBufferSize);
 	*(int32_t*)(vmbuf + gmlo::kVmBufferLength) = (int32_t)(words.size() * 4);
 	*(void**)(vmbuf + gmlo::kVmBufferCode) = bytecode;
-	auto* code = new (std::align_val_t(16)) unsigned char[gmlo::kCCodeSize]();
+	auto* code = gmlo::AllocZeroAligned16(gmlo::kCCodeSize);
 	*(int32_t*)(code + gmlo::kCCodeKind) = 1;
 	*(void**)(code + gmlo::kCCodeVmBuffer) = vmbuf;
 	*(const char**)(code + gmlo::kCCodeName) = "gml_Script_yyc_vm_probe";

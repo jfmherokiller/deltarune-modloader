@@ -595,6 +595,15 @@ namespace gmlo
 		kCCodeLocals = 0xA0, kCCodeArgs = 0xA4, kCCodeFlags = 0xA8;
 	constexpr size_t kVmBufferSize = 0x30, kVmBufferLength = 0x08, kVmBufferCode = 0x18, kVmBufferPrepared = 0x20;
 
+	// Runner-owned VMBuffer/CCode storage is never freed. Raw aligned operator new avoids MSVC
+	// C2956 for an aligned array new-expression under /std:c++latest.
+	inline unsigned char* AllocZeroAligned16(size_t size)
+	{
+		auto* p = static_cast<unsigned char*>(::operator new[](size, std::align_val_t(16)));
+		memset(p, 0, size);
+		return p;
+	}
+
 	struct LinkedChild
 	{
 		std::string name;             // gml_Script_*
@@ -884,10 +893,10 @@ namespace gmlo
 
 		static void* MakeCCode(uint32_t* code, size_t words, const Object& obj)
 		{
-			auto* vmbuf = new (std::align_val_t(16)) unsigned char[kVmBufferSize]();
+			auto* vmbuf = AllocZeroAligned16(kVmBufferSize);
 			*(int32_t*)(vmbuf + kVmBufferLength) = (int32_t)(words * 4);
 			*(void**)(vmbuf + kVmBufferCode) = code;
-			auto* cc = new (std::align_val_t(16)) unsigned char[kCCodeSize]();
+			auto* cc = AllocZeroAligned16(kCCodeSize);
 			auto* name = new char[obj.name.size() + 1];
 			memcpy(name, obj.name.c_str(), obj.name.size() + 1);
 			*(int32_t*)(cc + kCCodeKind) = 1;
@@ -904,7 +913,7 @@ namespace gmlo
 		// runner does for child entries) and starts at byte `entry`.
 		static void* MakeChildCCode(void* vmbuf, const Child& c, uint32_t entry, bool yyc)
 		{
-			auto* cc = new (std::align_val_t(16)) unsigned char[kCCodeSize]();
+			auto* cc = AllocZeroAligned16(kCCodeSize);
 			auto* name = new char[c.name.size() + 1];
 			memcpy(name, c.name.c_str(), c.name.size() + 1);
 			*(int32_t*)(cc + kCCodeKind) = 1;
