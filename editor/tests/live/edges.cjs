@@ -8,8 +8,8 @@ const { r, pid, all, field, write } = require('./lib.cjs');
 const path = require('node:path');
 const sleep = ms => new Promise(res => setTimeout(res, ms));
 const show = (label, rep) => console.log(label.padEnd(44), rep.outcome, rep.code ?? '', rep.duplicate ? 'DUP' : '', JSON.stringify(rep.after?.value ?? null), rep.error ?? '');
-function raw(p, line) { // bypasses the JS validators: what the runner itself accepts
-  const e = JSON.parse(fs.readFileSync(path.join(r.registryDir(), `RunnerEditor-${p}.json`)));
+async function raw(p, line) { // bypasses the JS validators: what the runner itself accepts
+  const e = await r.registryEntry(p);
   return new Promise(res => {
     const s = net.createConnection({ host: '127.0.0.1', port: e.port }, () => s.write(`RUNNER-RELAY/1 ${e.token} mutate\n${line}`));
     let d = ''; s.on('data', c => { d += c; if (d.includes('\n')) { s.destroy(); res(d.trim()); } });

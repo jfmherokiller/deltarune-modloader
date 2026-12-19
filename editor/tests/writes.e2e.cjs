@@ -74,7 +74,7 @@ async function syntheticRunner(pid = process.pid) {
 async function launchUi() {
   const profile = await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), 'runner-writes-ui-'));
   const app = await electron.launch({ executablePath: await electronPath(), args: [path.resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
-  const page = await app.firstWindow(); page.setDefaultTimeout(8000);
+  const page = await app.firstWindow(); await page.waitForLoadState('load'); page.setDefaultTimeout(8000);
   return { app, page, async close() { await app.close(); await fs.rm(profile, { recursive: true, force: true }); } };
 }
 const valueCell = (page, name) => page.locator('#runtime-fields tbody tr').filter({ has: page.locator('td:first-child', { hasText: new RegExp(`^${name}$`) }) }).locator('td:last-child');
@@ -91,6 +91,8 @@ test('scalar edits: explicit enable, Enter applies with readback, Escape discard
     await valueCell(page, 'gold').waitFor();
     // Read-only until the user explicitly enables writes for this connection.
     assert.equal(await page.locator('#runtime-write-badge').innerText(), 'Read-only');
+    assert.match(await page.locator('#runtime-details').innerText(), /Mode\s+Read-only inspection/);
+    assert.equal(await page.locator('#workspace-mode').innerText(), 'Runtime · read-only');
     assert.equal(await page.locator('#runtime-fields td.editable').count(), 0);
     await page.getByRole('button', { name: 'Enable writes…', exact: true }).click();
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -100,6 +102,9 @@ test('scalar edits: explicit enable, Enter applies with readback, Escape discard
     assert.match(await page.locator('#runtime-write-dialog').innerText(), /autosave/);
     await page.locator('#runtime-write-confirm').click();
     await page.waitForFunction(() => document.querySelector('#runtime-write-badge').textContent === 'Writes enabled · VM');
+    await page.waitForFunction(() => document.querySelector('#workspace-mode').textContent === 'Runtime · writes enabled');
+    assert.match(await page.locator('#runtime-details').innerText(), /Mode\s+Writes enabled/);
+    assert.equal(await page.locator('#workspace-mode').innerText(), 'Runtime · writes enabled');
     // Out-of-scope types stay read-only.
     assert.equal(await valueCell(page, 'inventory').getAttribute('class'), 'runtime-value');
     assert.match(await valueCell(page, 'inventory').getAttribute('title'), /not a Tier B scalar/);
@@ -146,7 +151,7 @@ test('scalar edits: explicit enable, Enter applies with readback, Escape discard
     // Layout: the history never slides under the explorer footer (the panel grows and the explorer
     // scrolls instead), and the field list keeps its own scroll box rather than expanding.
     const layout = await page.evaluate(() => {
-      const content = document.querySelector('#runtime-content'), table = document.querySelector('.runtime-table-scroll');
+      const content = document.querySelector('#runtime-content'), table = document.querySelector('#runtime-fields').closest('.runtime-table-scroll');
       return { overflow: content.scrollHeight - content.clientHeight, table: table.getBoundingClientRect().height };
     });
     assert.ok(layout.overflow <= 1, `runtime content overflows its box by ${layout.overflow}px`);
@@ -162,7 +167,12 @@ test('scalar edits: explicit enable, Enter applies with readback, Escape discard
     await page.waitForFunction(() => [...document.querySelectorAll('#runtime-fields tbody tr')].some(r => r.cells[0].textContent === 'x' && r.cells[3].textContent === '40'));
     assert.deepEqual(runner.state.writes.at(-1), { target: '100001', name: 'x', value: '40' });
     assert.match(runner.state.commands.at(-1), /^write [0-9a-f]{32} [0-9a-f-]{36} =SYNTHETIC_write_room 100001 =obj_fixture_player builtin =x real =12.5 =40\n$/);
-    // Disconnecting ends the write session: reconnecting is read-only again.
+    // Disabling writes returns both Runtime labels to read-only without disconnecting.
+    await page.getByRole('button', { name: 'Disable writes', exact: true }).click();
+    assert.equal(await page.locator('#runtime-write-badge').innerText(), 'Read-only');
+    assert.match(await page.locator('#runtime-details').innerText(), /Mode\s+Read-only inspection/);
+    assert.equal(await page.locator('#workspace-mode').innerText(), 'Runtime · read-only');
+    // Disconnecting ends the write session and history.
     await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
     assert.equal(await page.locator('#runtime-write-badge').innerText(), 'Read-only');
     assert.equal(await page.locator('#runtime-history').isVisible(), false);

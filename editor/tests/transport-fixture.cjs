@@ -27,11 +27,21 @@ const PIPES = {
 const listen = (server, target) => new Promise((resolve, reject) => server.once('error', reject).listen(target, resolve));
 const close = server => new Promise(resolve => server.listening ? server.close(resolve) : resolve());
 
-const relays = new Map(); // pid -> relay state
-async function relayFor(pid) {
-  if (relays.has(pid)) return relays.get(pid);
-  const state = { token: randomBytes(32).toString('hex'), routes: new Map(), sockets: new Set(), connections: 0,
-    file: path.join(registry, `RunnerEditor-${pid}.json`) };
+const relays = new Map(); // `${pid}:${scope}` -> relay state
+const relayKey = (pid, scope) => `${pid}:${scope}`;
+// Like one game process, every channel of a PID shares one relay and one registry entry unless a
+// test passes an explicit prefix scope (to model the same Wine PID in another prefix).
+const defaultScopes = new Map(); // pid -> generated scope
+const defaultScope = pid => {
+  if (!defaultScopes.has(pid)) defaultScopes.set(pid, randomBytes(16).toString('hex'));
+  return defaultScopes.get(pid);
+};
+async function relayFor(pid, scope = defaultScope(pid)) {
+  const key = relayKey(pid, scope);
+  if (relays.has(key)) return relays.get(key);
+  const state = { token: randomBytes(32).toString('hex'), scope, routes: new Map(), sockets: new Set(), connections: 0,
+    file: null };
+  state.file = path.join(registry, `RunnerEditor-${pid}-${state.scope}.json`);
   state.server = net.createServer(client => {
     state.connections++;
     state.sockets.add(client); client.on('close', () => state.sockets.delete(client)); client.on('error', () => {});
@@ -41,7 +51,11 @@ async function relayFor(pid) {
       const newline = head.indexOf(10);
       if (newline < 0) { if (head.length > 256) client.destroy(); return; }
       client.off('data', onData);
-      const match = /^RUNNER-RELAY\/1 ([0-9a-f]{64}) (snapshot|inspect|mutate)$/.exec(head.subarray(0, newline).toString());
+      const match = /^RUNNER-RELAY\/1 ([0-9a-f]{64}) (ping|snapshot|inspect|mutate)$/.exec(head.subarray(0, newline).toString());
+      if (match && match[1] === state.token && match[2] === 'ping') {
+        if (head.length !== newline + 1) return client.destroy();
+        return client.end('RUNNER-RELAY/1 pong\n');
+      }
       const route = match && match[1] === state.token && state.routes.get(match[2]);
       if (!route) return client.destroy();
       const upstream = net.createConnection(route);
@@ -56,47 +70,49 @@ async function relayFor(pid) {
     };
     client.on('data', onData);
   });
-  relays.set(pid, state);
+  relays.set(key, state);
   await listen(state.server, { host: '127.0.0.1', port: 0 });
   state.port = state.server.address().port;
-  fs.writeFileSync(state.file, JSON.stringify({ protocol: 1, pid, port: state.port, token: state.token }));
+  fs.writeFileSync(state.file, JSON.stringify({ protocol: 1, pid, scope: state.scope, port: state.port, token: state.token }));
   return state;
 }
-async function releaseRoute(pid, channel) {
-  const state = relays.get(pid);
+async function releaseRoute(pid, channel, expected) {
+  const state = expected || relays.get(relayKey(pid, defaultScope(pid)));
   if (!state) return;
+  const key = relayKey(pid, state.scope);
+  if (relays.get(key) !== state) return;
   state.routes.delete(channel);
   if (state.routes.size) return;
-  relays.delete(pid);
+  relays.delete(key);
   fs.rmSync(state.file, { force: true });
   for (const socket of state.sockets) socket.destroy();
   await close(state.server);
 }
 
 // Listen `server` as the given channel of `pid`. Resolves to relay details on Linux.
-async function listenChannel(server, channel, pid) {
+async function listenChannel(server, channel, pid, scope) {
   if (WINDOWS) { await listen(server, PIPES[channel](pid)); return {}; }
   const socketPath = path.join(registry, `${channel}-${pid}-${randomBytes(4).toString('hex')}.sock`);
   await listen(server, socketPath);
-  const state = await relayFor(pid);
+  const state = await relayFor(pid, scope);
   state.routes.set(channel, socketPath);
-  server.once('close', () => { releaseRoute(pid, channel); });
+  server.once('close', () => { releaseRoute(pid, channel, state); });
   return { token: state.token, port: state.port, file: state.file, relay: state };
 }
 
-async function serve(channel, pid, handler, body) {
+async function serve(channel, pid, handler, body, scope) {
   const sockets = new Set();
   const server = net.createServer(socket => {
     sockets.add(socket); socket.on('error', () => {});
     socket.on('close', () => sockets.delete(socket));
     handler(socket);
   });
-  const details = await listenChannel(server, channel, pid);
+  const details = await listenChannel(server, channel, pid, scope);
   try { return await body(details); }
   finally {
     for (const socket of sockets) socket.destroy();
     await close(server);
-    await releaseRoute(pid, channel);
+    await releaseRoute(pid, channel, details.relay);
   }
 }
 module.exports = { serve, listenChannel, registry, WINDOWS, PIPES };

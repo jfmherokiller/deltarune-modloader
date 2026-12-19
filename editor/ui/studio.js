@@ -20,10 +20,25 @@ const editor = ace.edit('code-editor');
 editor.setOptions({fontSize:13, showPrintMargin:false, tabSize:4, useSoftTabs:true,
   enableBasicAutocompletion:true, enableLiveAutocompletion:true});
 editor.session.setUseWorker(false);
-const runtimeExplorer=window.createRuntimeInspector(api);
+let writesEnabled=false, lastRuntimeSample=null;
+function runtimeWorkspaceMode() { return writesEnabled ? 'Runtime · writes enabled' : 'Runtime · read-only'; }
+function renderRuntimeDetails(sample) {
+  const details=$('#runtime-details'); details.replaceChildren();
+  const fields=[['Process',sample.pid],['Room',sample.room],['Runner',({vm:'VM (bytecode)',yyc:'YYC (compiled)'})[sample.runnerType] || 'Unknown'],['Events',sample.events],['Sample age',`${sample.ageMs ?? '?'} ms`],['Mode',writesEnabled ? 'Writes enabled' : 'Read-only inspection']];
+  // Wine PIDs repeat across prefixes: name the prefix (a hash, never its path) for relay entries.
+  if(connectedRuntime?.scope) fields.splice(1,0,['Wine prefix',connectedRuntime.scope.slice(0,8)]);
+  properties(details,fields);
+  details.append(element('p','Live code and asset replacement are not implemented in this bridge.','muted'));
+}
+function setWritesEnabled(enabled) {
+  writesEnabled=enabled;
+  if(!$('#runtime-explorer').hidden) $('#workspace-mode').textContent=runtimeWorkspaceMode();
+  if(lastRuntimeSample) renderRuntimeDetails(lastRuntimeSample);
+}
+const runtimeExplorer=window.createRuntimeInspector(api,{onWriteStateChange:setWritesEnabled});
 function showWorkspace(runtime) {
   $('#file-workspace').hidden=runtime; $('#runtime-explorer').hidden=!runtime;
-  $('#workspace-mode').textContent=runtime ? 'Runtime · read-only' : 'Loose files';
+  $('#workspace-mode').textContent=runtime ? runtimeWorkspaceMode() : 'Loose files';
   for(const [id,selected] of [['show-runtime',runtime],['show-files',!runtime]]) {
     $(`#${id}`).classList.toggle('active',selected);
     $(`#${id}`).setAttribute('aria-pressed',String(selected));
@@ -254,7 +269,7 @@ window.addEventListener('keydown',event=>{
 window.addEventListener('beforeunload',event=>{ if(anyDirty()) { event.preventDefault(); event.returnValue=false; } });
 new ResizeObserver(()=>editor.resize()).observe($('#document-area'));
 api.initial().then(loadProject).catch(report);
-let connectedPid=null, polling=false, runtimeSession=0, connectionAttempt=0;
+let connectedPid=null, connectedRuntime=null, polling=false, runtimeSession=0, connectionAttempt=0;
 // Automatic reconnection. A lost sample (process exit, stall, or a GameMaker game_change such as
 // DELTARUNE's chapter switch, which starts a new process and leaves the old one stalled until the
 // new one runs) does not end the session: the editor keeps retrying the same process and watches
@@ -263,17 +278,20 @@ let connectedPid=null, polling=false, runtimeSession=0, connectionAttempt=0;
 // follows processes that appeared after the user's explicit connection.
 const RECONNECT_MS=180000;
 let knownPids=new Set(), reconnect=null;
-function attach(pid, sample, known) {
+const runtimeId=runtime=>`${runtime.pid}:${runtime.scope ?? ''}`;
+function attach(runtime, sample, known) {
+  const pid=runtime.pid;
   ++runtimeSession; reconnect=null;
   runtimeExplorer.disconnect();
-  connectedPid=pid; knownPids=new Set([...known].filter(other=>other!==pid));
+  connectedPid=pid; connectedRuntime=runtime; knownPids=new Set([...known].filter(other=>other!==runtimeId(runtime)));
   renderSnapshot(sample);
   $('#connect').textContent='Disconnect';
 }
-function startReconnect(pid, error) {
+function startReconnect(runtime, error) {
+  const pid=runtime.pid;
   ++runtimeSession;
-  connectedPid=null;
-  reconnect={lostPid:pid, since:performance.now(), reason:error.message || String(error)};
+  connectedPid=null; connectedRuntime=null; lastRuntimeSample=null;
+  reconnect={lostRuntime:runtime, lostPid:pid, since:performance.now(), reason:error.message || String(error)};
   runtimeExplorer.disconnect(`Process ${pid} stopped responding; reconnecting`);
   $('#connect').textContent='Disconnect';
   $('#runtime-status').textContent='Reconnecting…';
@@ -289,33 +307,34 @@ async function reconnectTick() {
     disconnect(`Process ${state.lostPid} was lost and no new runtime answered within ${RECONNECT_MS/1000} s. Connect manually.`);
     log('Automatic reconnection gave up.','error'); return;
   }
-  const adopt=(pid,sample,known)=>{
-    attach(pid,sample,known);
+  const adopt=(runtime,sample,known)=>{
+    attach(runtime,sample,known);
+    const pid=runtime.pid;
     const took=(performance.now()-state.since)/1000;
-    log(`Reconnected read-only to process ${pid} after ${took.toFixed(1)} s${pid===state.lostPid ? '' : ` (was process ${state.lostPid})`}.`,'success');
+    log(`Reconnected read-only to process ${pid} after ${took.toFixed(1)} s${runtimeId(runtime)===runtimeId(state.lostRuntime) ? '' : ` (was process ${state.lostPid})`}.`,'success');
   };
   // The lost process and the discovery are asked together: a lost process that never answers
   // costs a full request deadline, which would otherwise delay every look for its successor.
   const [resumed,runtimes]=await Promise.all([
-    api.snapshot(state.lostPid).catch(()=>null), // null: still lost
+    api.snapshot(state.lostRuntime).catch(()=>null), // null: still lost
     api.discover().catch(()=>[]),
   ]);
   if(!live()) return;
-  if(resumed) { adopt(state.lostPid,resumed,knownPids); return; }
-  const fresh=runtimes.map(runtime=>runtime.pid).filter(pid=>pid!==state.lostPid && !knownPids.has(pid));
+  if(resumed) { adopt(state.lostRuntime,resumed,knownPids); return; }
+  const fresh=runtimes.filter(runtime=>runtimeId(runtime)!==runtimeId(state.lostRuntime) && !knownPids.has(runtimeId(runtime)));
   if(fresh.length>1) {
-    $('#runtime-details').replaceChildren(element('p',`Lost process ${state.lostPid}. Several new runtimes appeared (${fresh.join(', ')}); choose one with Connect.`,'muted'));
+    $('#runtime-details').replaceChildren(element('p',`Lost process ${state.lostPid}. Several new runtimes appeared (${fresh.map(runtime=>runtime.pid).join(', ')}); choose one with Connect.`,'muted'));
     return;
   }
   if(!fresh.length) return;
   try {
     const sample=await api.snapshot(fresh[0]); // fails while the new process is still starting
-    if(live()) adopt(fresh[0],sample,new Set([...knownPids,state.lostPid,...runtimes.map(runtime=>runtime.pid)]));
+    if(live()) adopt(fresh[0],sample,new Set([...knownPids,runtimeId(state.lostRuntime),...runtimes.map(runtimeId)]));
   } catch { /* not ready yet */ }
 }
 function disconnect(reason='Disconnected') {
   ++runtimeSession; ++connectionAttempt;
-  connectedPid=null; reconnect=null;
+  connectedPid=null; connectedRuntime=null; lastRuntimeSample=null; reconnect=null;
   runtimeExplorer.disconnect(reason);
   $('#connect').textContent='Connect';
   $('#runtime-status').textContent='Disconnected';
@@ -323,11 +342,9 @@ function disconnect(reason='Disconnected') {
   $('#runtime-details').replaceChildren(element('p',reason,'muted'));
 }
 function renderSnapshot(sample) {
-  runtimeExplorer.snapshot(sample);
-  const details=$('#runtime-details'); details.replaceChildren();
-  const fields=[['Process',sample.pid],['Room',sample.room],['Runner',({vm:'VM (bytecode)',yyc:'YYC (compiled)'})[sample.runnerType] || 'Unknown'],['Events',sample.events],['Sample age',`${sample.ageMs ?? '?'} ms`],['Mode','Read-only inspection']];
-  properties(details,fields);
-  details.append(element('p','Live code and asset replacement are not implemented in this bridge.','muted'));
+  lastRuntimeSample=sample;
+  runtimeExplorer.snapshot(sample,connectedRuntime);
+  renderRuntimeDetails(sample);
   $('#runtime-status').textContent='Connected';
   $('.runtime').classList.add('connected');
 }
@@ -335,14 +352,16 @@ async function refreshRuntimes() {
   const list=$('#runtime-list'); list.replaceChildren(element('p','Looking for local bridges…','muted'));
   try {
     const runtimes=await api.discover(); list.replaceChildren();
+    const duplicatePids=new Set(runtimes.filter(runtime=>runtimes.filter(other=>other.pid===runtime.pid).length>1).map(runtime=>runtime.pid));
     for(const runtime of runtimes) {
-      const button=element('button',`Inspect process ${runtime.pid}`);
+      const label=`Inspect process ${runtime.pid}${duplicatePids.has(runtime.pid) ? (runtime.scope ? ` (prefix ${runtime.scope.slice(0,8)})` : ' (legacy entry)') : ''}`;
+      const button=element('button',label);
       button.onclick=async()=>{
         const attempt=++connectionAttempt;
         try {
-          const sample=await api.snapshot(runtime.pid);
+          const sample=await api.snapshot(runtime);
           if(attempt!==connectionAttempt || !$('#runtime-dialog').open) return;
-          attach(runtime.pid,sample,runtimes.map(other=>other.pid));
+          attach(runtime,sample,runtimes.map(runtimeId));
           $('#runtime-dialog').close();
           log(`Connected read-only to process ${runtime.pid}.`,'success');
         } catch(error) { if(attempt===connectionAttempt) report(error); }
@@ -363,8 +382,8 @@ setInterval(async()=>{
   polling=true;
   try {
     if(reconnect) { await reconnectTick(); return; }
-    const pid=connectedPid, session=runtimeSession;
-    try { const sample=await api.snapshot(pid); if(session===runtimeSession && pid===connectedPid) renderSnapshot(sample); }
-    catch(error) { if(session===runtimeSession && pid===connectedPid) startReconnect(pid,error); }
+    const runtime=connectedRuntime, session=runtimeSession;
+    try { const sample=await api.snapshot(runtime); if(session===runtimeSession && runtime===connectedRuntime) renderSnapshot(sample); }
+    catch(error) { if(session===runtimeSession && runtime===connectedRuntime) startReconnect(runtime,error); }
   } finally { polling=false; }
 },1000);

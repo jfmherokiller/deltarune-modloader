@@ -6,10 +6,10 @@ const fs = require('node:fs');
 const { execSync } = require('node:child_process');
 const r = require('../../lib/runtime.cjs');
 const OUT = process.env.LIVE_OUT || process.env.TMPDIR || require('node:os').tmpdir();
-// The newest discovered runtime, or LIVE_PID. Several games may be registered at once.
+// The newest discovered runtime (a {pid, scope} entry: Wine PIDs repeat across prefixes), or LIVE_PID.
 async function pid() {
   if (process.env.LIVE_PID) return Number(process.env.LIVE_PID);
-  const d = await r.discover(); if (!d.length) throw new Error('no runtime'); return d[d.length - 1].pid;
+  const d = await r.discover(); if (!d.length) throw new Error('no runtime'); return d[d.length - 1];
 }
 async function all(p, query) {
   const items = []; let offset = 0, page;

@@ -29,6 +29,16 @@ async function open(root) {
   return index;
 }
 
+function runtimeKey(runtime) {
+  // Write sessions are per registry entry: a Wine PID alone is ambiguous across prefixes.
+  // A bare PID (resolved only while unique) and a legacy unscoped entry get distinct keys.
+  if (Number.isInteger(runtime) && runtime > 0 && runtime <= 0xffffffff) return `${runtime}:pid`;
+  if (!runtime || typeof runtime !== 'object' || Array.isArray(runtime) || !Number.isInteger(runtime.pid) || runtime.pid < 1 || runtime.pid > 0xffffffff ||
+      !(runtime.scope === undefined || runtime.scope === null || (typeof runtime.scope === 'string' && /^[0-9a-f]{32}$/.test(runtime.scope)))) throw new TypeError('Invalid runtime reference');
+  if (runtime.scope === undefined) return `${runtime.pid}:pid`; // Windows entry: the PID is system-wide
+  return `${runtime.pid}:${runtime.scope ?? 'legacy'}`;
+}
+
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -58,24 +68,26 @@ app.whenReady().then(async () => {
   handle('workspace:save', (relative, text, revision) => current().save(relative, text, revision));
   handle('workspace:search', query => current().search(query));
   handle('runtime:discover', () => require('./lib/runtime.cjs').discover());
-  handle('runtime:snapshot', pid => require('./lib/runtime.cjs').snapshot(pid));
-  handle('runtime:inspect', (pid, query) => require('./lib/runtime.cjs').inspect(pid, query));
+  handle('runtime:snapshot', runtime => require('./lib/runtime.cjs').snapshot(runtime));
+  handle('runtime:inspect', (runtime, query) => require('./lib/runtime.cjs').inspect(runtime, query));
   // Tier B scalar writes. The renderer asks after the user confirms the warning dialog; the
   // nonce stays in this process, and a write without a session for that PID is refused here
   // before anything reaches the game. Sessions are per connection: never restored on reconnect.
-  const writeSessions = new Map(); // pid -> nonce
-  handle('runtime:authorizeWrites', async pid => {
-    const result = await require('./lib/runtime.cjs').session(pid);
+  const writeSessions = new Map(); // prefix-qualified runtime -> nonce
+  handle('runtime:authorizeWrites', async runtime => {
+    const key = runtimeKey(runtime);
+    const result = await require('./lib/runtime.cjs').session(runtime);
     if (!result.writeScalars || !result.nonce) throw new Error(result.error || 'This runtime does not accept scalar writes');
-    writeSessions.set(pid, result.nonce);
+    writeSessions.set(key, result.nonce);
     return { runnerType: result.runnerType, writeScalars: result.writeScalars, writeBuiltins: result.writeBuiltins };
   });
-  handle('runtime:revokeWrites', pid => { writeSessions.delete(pid); return true; });
-  handle('runtime:write', async (pid, field) => {
-    const nonce = writeSessions.get(pid);
+  handle('runtime:revokeWrites', runtime => { writeSessions.delete(runtimeKey(runtime)); return true; });
+  handle('runtime:write', async (runtime, field) => {
+    const key = runtimeKey(runtime);
+    const nonce = writeSessions.get(key);
     if (!nonce) throw new Error('Writes are not enabled for this process. Enable writes first.');
-    const result = await require('./lib/runtime.cjs').writeScalar(pid, nonce, field);
-    if (result.code === 'session') writeSessions.delete(pid); // the process restarted or the PID was reused
+    const result = await require('./lib/runtime.cjs').writeScalar(runtime, nonce, field);
+    if (result.code === 'session') writeSessions.delete(key); // the process restarted or the PID was reused
     return result;
   });
   await window.loadURL(documentUrl);

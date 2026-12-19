@@ -5,13 +5,13 @@ const os = require('node:os');
 const path = require('node:path');
 const { _electron: electron } = require('playwright');
 const net = require('node:net');
-const { listenChannel } = require('./transport-fixture.cjs');
+const { listenChannel, WINDOWS } = require('./transport-fixture.cjs');
 const { electronPath } = require('../scripts/electron-path.cjs');
 // Native Electron for this OS even when node_modules came from the other OS (shared checkout).
 const launch = async options => electron.launch({ executablePath: await electronPath(), ...options });
 
 // Both endpoints are synthetic fixtures; no game is installed or launched.
-async function syntheticInspector(pid = process.pid) {
+async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine prefix (relay registry) identity
   const state = { room:'SYNTHETIC_fixture_room', revision:1, error:null, delay:0, capability:true, commands:[], sockets:new Set(), held:null, globalCount:66, pageSize:{globals:64,instances:64,instance:64} };
   const field = (name,type,value,source='dynamic') => ({name,type,value,source,readOnly:true});
   const globals = () => [
@@ -49,8 +49,8 @@ async function syntheticInspector(pid = process.pid) {
     });
   });
   const stop=server=>new Promise(resolve=>server.listening ? server.close(resolve) : resolve());
-  await listenChannel(telemetry,'snapshot',pid);
-  try { await listenChannel(inspector,'inspect',pid); } catch(error) { await stop(telemetry); throw error; }
+  await listenChannel(telemetry,'snapshot',pid,scope);
+  try { await listenChannel(inspector,'inspect',pid,scope); } catch(error) { await stop(telemetry); throw error; }
   return {pid,state,stopTelemetry:()=>stop(telemetry),holdNext(command) {
     const hold={command,release:null}; hold.received=new Promise(resolve=>{hold.resolve=resolve;}); state.held=hold; return hold;
   },async close() {
@@ -61,12 +61,15 @@ async function syntheticInspector(pid = process.pid) {
 async function launchFixture(args=[]) {
   const profile=await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(),'runner-inspector-ui-'));
   const app=await launch({args:[path.resolve(__dirname,'..'),`--user-data-dir=${profile}`,...args]});
-  const page=await app.firstWindow(); page.setDefaultTimeout(6000);
+  // The buttons are in the HTML before studio.js wires them: a click before 'load' does nothing.
+  const page=await app.firstWindow(); await page.waitForLoadState('load'); page.setDefaultTimeout(6000);
   return {app,page,async close(){await app.close();await fs.rm(profile,{recursive:true,force:true});}};
 }
 async function connectFixture(page,pid) {
   await page.getByRole('button',{name:'Connect',exact:true}).click();
-  await page.getByRole('button',{name:`Inspect process ${pid}`,exact:true}).click();
+  const choice=page.getByRole('button',{name:`Inspect process ${pid}`,exact:true});
+  await choice.waitFor({timeout:15000});
+  await choice.click();
   await page.waitForFunction(()=>document.querySelector('#runtime-status').textContent==='Connected');
 }
 
@@ -240,6 +243,33 @@ test('a lost runtime is followed to the one new process (chapter change) but nev
   } finally { if(ui) await ui.close(); await first.close(); await bystander.close(); if(next) await next.close(); }
 });
 
+test('the same Wine PID in two prefixes lists two choices and connects to the chosen one', {timeout:60000, skip:WINDOWS}, async()=>{
+  // SYNTHETIC: two relay registry entries for one Wine PID, as two games in separate prefixes.
+  const pid=process.pid+1200000, alphaScope='a'.repeat(32), betaScope='b'.repeat(32);
+  const alpha=await syntheticInspector(pid,alphaScope), beta=await syntheticInspector(pid,betaScope);
+  alpha.state.room='SYNTHETIC_prefix_alpha'; beta.state.room='SYNTHETIC_prefix_beta'; beta.state.revision=7;
+  let ui;
+  try {
+    ui=await launchFixture(); const {page}=ui;
+    await page.getByRole('button',{name:'Connect',exact:true}).click();
+    const choice=page.getByRole('button',{name:`Inspect process ${pid} (prefix bbbbbbbb)`,exact:true});
+    await choice.waitFor({timeout:15000});
+    assert.equal(await page.getByRole('button',{name:`Inspect process ${pid} (prefix aaaaaaaa)`,exact:true}).count(),1);
+    assert.equal(await page.getByRole('button',{name:`Inspect process ${pid}`,exact:true}).count(),0);
+    await choice.click();
+    await page.waitForFunction(()=>document.querySelector('#runtime-status').textContent==='Connected');
+    assert.match(await page.locator('#runtime-details').innerText(),/Wine prefix\s+bbbbbbbb/);
+    assert.match(await page.locator('#runtime-details').innerText(),/SYNTHETIC_prefix_beta/);
+    await page.getByRole('button',{name:'Runtime Explorer',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#runtime-fields tbody tr td:last-child')?.textContent==='7');
+    assert.ok(beta.state.commands.length>0); assert.equal(alpha.state.commands.length,0);
+    await page.waitForTimeout(1500); // polling keeps following the chosen entry, not the other prefix
+    assert.equal(await page.locator('#runtime-status').innerText(),'Connected');
+    assert.match(await page.locator('#runtime-details').innerText(),/SYNTHETIC_prefix_beta/);
+    assert.equal(alpha.state.commands.length,0);
+  } finally { if(ui) await ui.close(); await alpha.close(); await beta.close(); }
+});
+
 test('loaded-row cap also bounds a short final page and reports omitted rows honestly', {timeout:60000}, async()=>{
   const fixture=await syntheticInspector(); fixture.state.globalCount=4100; fixture.state.pageSize.globals=63; let ui;
   try {
@@ -287,7 +317,7 @@ test('runtime panel connects through a SYNTHETIC local bridge and clears stale s
   let app;
   try {
     app = await launch({args:[path.resolve(__dirname,'..')]});
-    const page = await app.firstWindow(); page.setDefaultTimeout(6000);
+    const page = await app.firstWindow(); await page.waitForLoadState('load'); page.setDefaultTimeout(6000);
     await page.getByRole('button',{name:'Connect',exact:true}).click();
     await page.getByRole('button',{name:`Inspect process ${pid}`,exact:true}).click();
     await page.waitForFunction(() => document.querySelector('#runtime-status').textContent === 'Connected');
@@ -307,7 +337,7 @@ test('desktop starts with an honest disconnected state and local-only renderer',
   let app;
   try {
     app = await launch({ args: [path.resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
-    const page = await app.firstWindow();
+    const page = await app.firstWindow(); await page.waitForLoadState('load');
     await page.getByRole('button', { name: 'Open Mod', exact: true }).waitFor();
     assert.equal(await page.locator('#runtime-status').innerText(), 'Disconnected');
     assert.equal(await page.getByRole('button', { name: 'Apply live', exact: true }).isDisabled(), true);
@@ -337,7 +367,7 @@ test('edit a real loose event, save it, search it, and preview a sprite', { time
   let app;
   try {
     app = await launch({ args: [path.resolve(__dirname, '..'), `--workspace=${root}`, `--user-data-dir=${path.join(root, '.profile')}`] });
-    const page = await app.firstWindow();
+    const page = await app.firstWindow(); await page.waitForLoadState('load');
     page.setDefaultTimeout(6000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));

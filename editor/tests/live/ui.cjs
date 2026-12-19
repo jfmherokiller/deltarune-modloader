@@ -19,6 +19,8 @@ async function loadUntil(page, name) {
 }
 (async () => {
   const p = await pid();
+  // Wine PIDs repeat across prefixes: a duplicated PID is labelled with its prefix hash.
+  const choice = new RegExp(`^Inspect process ${p.pid ?? p}( \\(prefix ${p.scope ? p.scope.slice(0, 8) : ""}\\))?$`);
   const app = await electron.launch({ executablePath: await electronPath(), args: [ED] });
   const page = await app.firstWindow();
   page.on('pageerror', e => console.log('renderer exception', String(e)));
@@ -26,7 +28,7 @@ async function loadUntil(page, name) {
     await page.waitForTimeout(3000);
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
     await page.locator('#runtime-dialog[open]').waitFor();
-    await page.getByRole('button', { name: `Inspect process ${p}`, exact: true }).click();
+    await page.getByRole('button', { name: choice }).click();
     await page.getByRole('button', { name: 'Runtime Explorer', exact: true }).click();
     await page.getByRole('button', { name: 'Globals', exact: true }).click();
     console.log('badge before:', await page.locator('#runtime-write-badge').innerText());
@@ -81,7 +83,7 @@ async function loadUntil(page, name) {
     await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
     await page.locator('#runtime-dialog[open]').waitFor();
-    await page.getByRole('button', { name: `Inspect process ${p}`, exact: true }).click();
+    await page.getByRole('button', { name: choice }).click();
     await page.waitForTimeout(500);
     console.log('badge after reconnect:', await page.locator('#runtime-write-badge').innerText(), '| editable cells:', await page.locator('#runtime-fields td.editable').count());
   } finally { await app.close(); }

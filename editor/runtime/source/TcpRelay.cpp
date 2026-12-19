@@ -6,6 +6,7 @@
 #include <bcrypt.h>
 #include <process.h>
 #include <string_view>
+#include <vector>
 
 namespace RunnerEditor {
 namespace {
@@ -95,6 +96,41 @@ std::string UnixIdentity() {
     if (pid.empty() || start.empty() || pid.find_first_not_of("0123456789") != std::string::npos ||
         start.find_first_not_of("0123456789") != std::string::npos) return {};
     return ",\"unixPid\":" + pid + ",\"unixStart\":\"" + start + "\"";
+}
+// A Wine PID is only unique inside its prefix.  Do not expose the prefix path in the
+// shared registry: publish a stable, truncated SHA-256 identity instead.
+std::string PrefixIdentity() {
+    std::wstring prefix = UnixEnv(L"WINEPREFIX");
+    if (prefix.empty()) {
+        const auto home = UnixEnv(L"HOME");
+        if (home.empty()) return {};
+        prefix = home + L"/.wine";
+    }
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, prefix.data(), static_cast<int>(prefix.size()), nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return {};
+    std::string utf8(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, prefix.data(), static_cast<int>(prefix.size()), utf8.data(), bytes, nullptr, nullptr);
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    DWORD objectBytes = 0, hashBytes = 0, received = 0;
+    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0 ||
+        BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objectBytes), sizeof(objectBytes), &received, 0) != 0 ||
+        BCryptGetProperty(algorithm, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hashBytes), sizeof(hashBytes), &received, 0) != 0) {
+        if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+        return {};
+    }
+    std::vector<UCHAR> object(objectBytes), digest(hashBytes);
+    const bool ok = BCryptCreateHash(algorithm, &hash, object.data(), objectBytes, nullptr, 0, 0) == 0 &&
+        BCryptHashData(hash, reinterpret_cast<PUCHAR>(utf8.data()), static_cast<ULONG>(utf8.size()), 0) == 0 &&
+        BCryptFinishHash(hash, digest.data(), hashBytes, 0) == 0;
+    if (hash) BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    if (!ok || digest.size() < 16) return {};
+    static const char hex[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(32);
+    for (size_t i = 0; i < 16; ++i) { result += hex[digest[i] >> 4]; result += hex[digest[i] & 15]; }
+    return result;
 }
 std::wstring RegistryDirectory() {
     std::wstring candidates[3];
@@ -223,11 +259,13 @@ bool TcpRelay::Start() {
     SecureZeroMemory(random, sizeof(random));
     const auto dir = RegistryDirectory();
     const DWORD pid = GetCurrentProcessId();
-    const auto file = dir.empty() ? std::wstring{} : dir + L"\\RunnerEditor-" + std::to_wstring(pid) + L".json";
-    const std::string json = "{\"protocol\":1,\"pid\":" + std::to_string(pid) + ",\"port\":" + std::to_string(s.port) +
+    const std::string scope = PrefixIdentity();
+    const auto file = (dir.empty() || scope.empty()) ? std::wstring{} : dir + L"\\RunnerEditor-" + std::to_wstring(pid) + L"-" +
+        std::wstring(scope.begin(), scope.end()) + L".json";
+    const std::string json = "{\"protocol\":1,\"pid\":" + std::to_string(pid) + ",\"scope\":\"" + scope + "\",\"port\":" + std::to_string(s.port) +
         ",\"token\":\"" + s.token + "\"" + UnixIdentity() + "}\n";
     if (file.empty() || !WriteAll(file, json)) {
-        s.failure = file.empty() ? "no registry directory (RUNNER_STUDIO_RUNTIME_DIR, XDG_CACHE_HOME, HOME)" : "registry write";
+        s.failure = dir.empty() ? "no registry directory (RUNNER_STUDIO_RUNTIME_DIR, XDG_CACHE_HOME, HOME)" : "no Wine prefix identity";
         Cleanup(s.listener, s.stop, s.ioEvent, s.wsa); return false; }
     s.registry = file;
     s.worker = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, Worker, &s, 0, nullptr));
@@ -260,7 +298,7 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
     char bytes[HeaderMax + MutateMaxRequest + 2]{};
     size_t used = 0, header = std::string_view::npos, capacity = HeaderMax + InspectorMaxRequest + 2;
     const uint64_t readDeadline = GetTickCount64() + ReadTimeoutMs;
-    bool inspect = false, mutate = false, complete = false;
+    bool inspect = false, mutate = false, ping = false, complete = false;
     while (!complete && used < capacity && GetTickCount64() < readDeadline) {
         const int n = recv(client, bytes + used, static_cast<int>(capacity - used), 0);
         if (n <= 0) return;
@@ -275,7 +313,8 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
             const auto space = line.find(' ');
             if (space == std::string_view::npos || !ConstantTimeEqual(line.substr(0, space), token)) return;
             const auto channel = line.substr(space + 1);
-            if (channel == "inspect") inspect = true;
+            if (channel == "ping") ping = true;
+            else if (channel == "inspect") inspect = true;
             else if (channel == "mutate") { inspect = mutate = true; capacity = sizeof(bytes); }
             else if (channel != "snapshot") return;
         }
@@ -285,6 +324,16 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
         complete = true;
     }
     if (!complete) return;
+    if (ping) {
+        static constexpr std::string_view pong = "RUNNER-RELAY/1 pong\n";
+        for (size_t sent = 0; sent < pong.size();) {
+            const int n = send(client, pong.data() + sent, static_cast<int>(pong.size() - sent), 0);
+            if (n <= 0) return;
+            sent += static_cast<size_t>(n);
+        }
+        shutdown(client, SD_SEND);
+        return;
+    }
     const DWORD pid = GetCurrentProcessId();
     HANDLE pipe = OpenPipe(mutate ? MutatePipeName(pid) : inspect ? InspectorPipeName(pid) : PipeName(pid));
     if (pipe == INVALID_HANDLE_VALUE) return;

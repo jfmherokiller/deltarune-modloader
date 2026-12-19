@@ -148,14 +148,16 @@ test('Wine relay registry: discovery lists live entries, prunes dead ones, rejec
   await new Promise(resolve => dead.listen({ host: '127.0.0.1', port: 0 }, resolve));
   const deadPort = dead.address().port;
   await new Promise(resolve => dead.close(resolve));
-  const stale = path.join(registry, 'RunnerEditor-4000000001.json');
-  fs.writeFileSync(stale, JSON.stringify({ protocol: 1, pid: 4000000001, port: deadPort, token: 'a'.repeat(64) }));
-  const malformed = path.join(registry, 'RunnerEditor-4000000002.json');
-  fs.writeFileSync(malformed, JSON.stringify({ protocol: 1, pid: 4000000002, port: deadPort, token: 'short' }));
+  const stale = path.join(registry, 'RunnerEditor-4000000001-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json');
+  fs.writeFileSync(stale, JSON.stringify({ protocol: 1, pid: 4000000001, scope: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', port: deadPort, token: 'a'.repeat(64) }));
+  const malformed = path.join(registry, 'RunnerEditor-4000000002-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json');
+  fs.writeFileSync(malformed, JSON.stringify({ protocol: 1, pid: 4000000002, scope: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', port: deadPort, token: 'short' }));
   try {
     await fixture(socket => socket.end(JSON.stringify(sample()) + '\n'), async ({ port }) => {
       const entries = await runtime.discover();
-      assert.deepEqual(entries.find(entry => entry.pid === process.pid), { pid: process.pid, endpoint: `tcp://127.0.0.1:${port}` });
+      const found = entries.find(entry => entry.pid === process.pid);
+      assert.equal(found.endpoint, `tcp://127.0.0.1:${port}`);
+      assert.match(found.scope, /^[0-9a-f]{32}$/);
       assert.ok(!entries.some(entry => entry.pid >= 4000000001));
     });
     assert.equal(fs.existsSync(stale), false, 'refused entry should be pruned');
@@ -163,6 +165,83 @@ test('Wine relay registry: discovery lists live entries, prunes dead ones, rejec
     await assert.rejects(runtime.snapshot(4000000002), /registry/i);
     await assert.rejects(runtime.snapshot(4000000003), /No runtime registered/);
   } finally { fs.rmSync(malformed, { force: true }); fs.rmSync(stale, { force: true }); }
+});
+test('Wine relay registry: same Wine PID entries from separate prefixes are independently discoverable (SYNTHETIC)', { skip: WINDOWS }, async () => {
+  const runtime = require(runtimePath);
+  const pid = 4000000005;
+  const alpha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const beta = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  await serve('snapshot', pid, socket => socket.end(JSON.stringify(sample({ pid, room: 'PREFIX_ALPHA' })) + '\n'), async () => {
+    await serve('snapshot', pid, socket => socket.end(JSON.stringify(sample({ pid, room: 'PREFIX_BETA' })) + '\n'), async () => {
+      const entries = (await runtime.discover()).filter(entry => entry.pid === pid);
+      assert.deepEqual(entries.map(entry => entry.scope), [alpha, beta]);
+      assert.equal((await runtime.snapshot(entries[0])).room, 'PREFIX_ALPHA');
+      assert.equal((await runtime.snapshot(entries[1])).room, 'PREFIX_BETA');
+      await assert.rejects(runtime.snapshot(pid), /Multiple runtimes use Wine PID/);
+    }, beta);
+  }, alpha);
+});
+test('Wine relay registry: legacy unscoped entries stay discoverable; mismatched scopes are rejected (SYNTHETIC)', { skip: WINDOWS }, async () => {
+  const runtime = require(runtimePath);
+  const { registry } = require('./transport-fixture.cjs');
+  const pid = 4000000007;
+  const scope = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+  const legacy = path.join(registry, `RunnerEditor-${pid}.json`);
+  const forged = path.join(registry, `RunnerEditor-${pid}-ffffffffffffffffffffffffffffffff.json`);
+  try {
+    await serve('snapshot', pid, socket => socket.end(JSON.stringify(sample({ pid, room: 'LEGACY_OR_SCOPED' })) + '\n'), async ({ file }) => {
+      const { scope: _scope, ...old } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(legacy, JSON.stringify(old)); // what a relay built before prefix scopes writes
+      // Scope in the body disagreeing with the name (or present in a legacy name) is malformed:
+      // never listed, and not deleted either (it may belong to some other writer).
+      fs.writeFileSync(forged, JSON.stringify({ ...old, scope }));
+      const entries = (await runtime.discover()).filter(entry => entry.pid === pid);
+      assert.deepEqual(entries.map(entry => entry.scope), [null, scope]);
+      assert.equal((await runtime.snapshot({ pid, scope: null })).room, 'LEGACY_OR_SCOPED');
+      await assert.rejects(runtime.snapshot(pid), /Multiple runtimes use Wine PID/);
+      assert.equal(fs.existsSync(forged), true);
+      fs.writeFileSync(legacy, JSON.stringify({ ...old, scope }));
+      assert.deepEqual((await runtime.discover()).filter(entry => entry.pid === pid).map(entry => entry.scope), [scope]);
+      await assert.rejects(runtime.snapshot({ pid, scope: null }), /invalid/);
+      fs.rmSync(legacy); fs.rmSync(forged);
+      assert.equal((await runtime.snapshot(pid)).room, 'LEGACY_OR_SCOPED'); // unique again: a bare PID resolves
+    }, scope);
+  } finally { fs.rmSync(legacy, { force: true }); fs.rmSync(forged, { force: true }); }
+});
+test('Wine relay registry: a stale entry republished with a new token is not deleted; silent ones are kept (SYNTHETIC)', { skip: WINDOWS }, async () => {
+  const runtime = require(runtimePath);
+  const { registry } = require('./transport-fixture.cjs');
+  const net = require('node:net');
+  const pid = 4000000008;
+  const scope = '99999999999999999999999999999999';
+  const file = path.join(registry, `RunnerEditor-${pid}-${scope}.json`);
+  // A listener that hangs up without a pong (after a delay) is stale. While discovery waits,
+  // the same name is republished by a new relay (new token): discovery must not delete it.
+  const hangup = net.createServer(socket => setTimeout(() => socket.destroy(), 400));
+  await new Promise(resolve => hangup.listen({ host: '127.0.0.1', port: 0 }, resolve));
+  // A listener that accepts and never answers (busy, or wineserver holding an exited process's
+  // socket) is not listed, and not deleted either.
+  const silent = net.createServer(() => {});
+  await new Promise(resolve => silent.listen({ host: '127.0.0.1', port: 0 }, resolve));
+  const silentFile = path.join(registry, `RunnerEditor-${pid}-88888888888888888888888888888888.json`);
+  const stale = { protocol: 1, pid, scope, port: hangup.address().port, token: '1'.repeat(64) };
+  fs.writeFileSync(file, JSON.stringify(stale));
+  fs.writeFileSync(silentFile, JSON.stringify({ ...stale, scope: '88888888888888888888888888888888', port: silent.address().port }));
+  try {
+    const discovery = runtime.discover();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    fs.writeFileSync(file, JSON.stringify({ ...stale, token: '2'.repeat(64) }));
+    assert.ok(!(await discovery).some(entry => entry.pid === pid));
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).token, '2'.repeat(64), 'the republished entry must survive');
+    assert.equal(fs.existsSync(silentFile), true, 'a silent relay entry must not be deleted');
+    await runtime.discover(); // still stale (same port), and now holding the judged token: pruned
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.existsSync(silentFile), true);
+  } finally {
+    fs.rmSync(file, { force: true });
+    fs.rmSync(silentFile, { force: true });
+    hangup.close(); silent.close();
+  }
 });
 test('Wine relay registry: entries naming an exited Unix process are pruned even if the port still accepts (SYNTHETIC)', { skip: process.platform !== 'linux' }, async () => {
   const runtime = require(runtimePath);
@@ -176,14 +255,32 @@ test('Wine relay registry: entries naming an exited Unix process are pruned even
     assert.ok((await runtime.discover()).some(e => e.pid === process.pid));
     assert.equal((await runtime.snapshot(process.pid)).room, 'SYNTHETIC_TEST_ROOM');
     // Same pid, different start time = pid reuse after the game exited; the port still accepts.
-    const stale = path.join(registry, 'RunnerEditor-4000000004.json');
-    fs.writeFileSync(stale, JSON.stringify({ ...entry, pid: 4000000004, unixPid: process.pid, unixStart: '1' }));
+    const stale = path.join(registry, 'RunnerEditor-4000000004-cccccccccccccccccccccccccccccccc.json');
+    fs.writeFileSync(stale, JSON.stringify({ ...entry, pid: 4000000004, scope: 'cccccccccccccccccccccccccccccccc', unixPid: process.pid, unixStart: '1' }));
     assert.ok(!(await runtime.discover()).some(e => e.pid === 4000000004));
     assert.equal(fs.existsSync(stale), false);
-    fs.writeFileSync(stale, JSON.stringify({ ...entry, pid: 4000000004, unixPid: process.pid, unixStart: '1' }));
+    fs.writeFileSync(stale, JSON.stringify({ ...entry, pid: 4000000004, scope: 'cccccccccccccccccccccccccccccccc', unixPid: process.pid, unixStart: '1' }));
     await assert.rejects(runtime.snapshot(4000000004), /exited/);
     fs.rmSync(stale, { force: true });
   });
+});
+test('Wine relay registry: TCP listeners without a relay ping are never discoverable (SYNTHETIC)', { skip: WINDOWS }, async () => {
+  const runtime = require(runtimePath);
+  const { registry } = require('./transport-fixture.cjs');
+  const net = require('node:net');
+  const fake = net.createServer(socket => socket.destroy());
+  await new Promise(resolve => fake.listen({ host: '127.0.0.1', port: 0 }, resolve));
+  const scope = 'dddddddddddddddddddddddddddddddd';
+  const pid = 4000000006;
+  const file = path.join(registry, `RunnerEditor-${pid}-${scope}.json`);
+  fs.writeFileSync(file, JSON.stringify({ protocol: 1, pid, scope, port: fake.address().port, token: 'd'.repeat(64) }));
+  try {
+    const entries = await runtime.discover();
+    assert.ok(!entries.some(entry => entry.pid === pid), 'a TCP listener without the relay ping must not be listed');
+  } finally {
+    fs.rmSync(file, { force: true });
+    await new Promise(resolve => fake.close(resolve));
+  }
 });
 test('Wine relay: wrong-token gets no data (SYNTHETIC)', { skip: WINDOWS }, async () => {
   const runtime = require(runtimePath);

@@ -196,7 +196,9 @@ int main(int argc, char** argv) {
             HANDLE f = CreateFileW(registry.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
             char json[512]{}; DWORD got = 0; CHECK(f != INVALID_HANDLE_VALUE && ReadFile(f, json, sizeof(json) - 1, &got, nullptr));
             CloseHandle(f);
-            CHECK(strstr(json, "\"unixPid\":") && strstr(json, "\"unixStart\":\""));
+            CHECK(strstr(json, "\"scope\":\"") && strstr(json, "\"unixPid\":") && strstr(json, "\"unixStart\":\""));
+            const auto dash = registry.find_last_of(L'-');
+            CHECK(dash != std::wstring::npos && registry.size() == dash + 1 + 32 + 5); // -<128-bit hex>.json
         }
         auto exchange = [&](const std::string& text, bool serve) {
             SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); CHECK(s != INVALID_SOCKET);
@@ -233,7 +235,8 @@ int main(int argc, char** argv) {
             closesocket(s); CHECK(out == "{\"protocol\":3}\n"); CHECK(mutate.Stop());
         }
         CHECK(relay.Stop()); CHECK(GetFileAttributesW(registry.c_str()) == INVALID_FILE_ATTRIBUTES);
-        {   // a process in another Wine prefix with the same PID replaced the entry: Stop leaves it alone
+        {   // another relay replaced the entry under the same name (same prefix and Wine PID, e.g.
+            // a restarted process reusing the PID): Stop leaves it alone
             TcpRelay first; CHECK(first.Start());
             const auto file = first.RegistryFile();
             HANDLE f = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -243,8 +246,61 @@ int main(int argc, char** argv) {
             CHECK(first.Stop()); CHECK(GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES);
             DeleteFileW(file.c_str());
         }
+        {   // Wine PIDs repeat across prefixes. Two relays with the same Wine PID (this process) in
+            // different prefixes publish separate, independently readable entries; the scope is a
+            // stable hash of the prefix that never exposes its path.
+            wchar_t saved[1024]{};
+            const DWORD savedLength = GetEnvironmentVariableW(L"WINEPREFIX", saved, 1024);
+            CHECK(savedLength < 1024);
+            auto readEntry = [](const std::wstring& file) {
+                HANDLE f = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+                char json[512]{}; DWORD got = 0; CHECK(f != INVALID_HANDLE_VALUE && ReadFile(f, json, sizeof(json) - 1, &got, nullptr));
+                CloseHandle(f); return std::string(json, got);
+            };
+            auto scopeOf = [](const std::wstring& file) { return file.substr(file.size() - 5 - 32, 32); };
+            CHECK(SetEnvironmentVariableW(L"WINEPREFIX", L"/synthetic/prefix-alpha"));
+            TcpRelay alpha; CHECK(alpha.Start());
+            CHECK(SetEnvironmentVariableW(L"WINEPREFIX", L"/synthetic/prefix-beta"));
+            TcpRelay beta; CHECK(beta.Start());
+            const auto alphaFile = alpha.RegistryFile(), betaFile = beta.RegistryFile();
+            const std::wstring samePid = L"\\RunnerEditor-" + std::to_wstring(GetCurrentProcessId()) + L"-";
+            CHECK(alphaFile.find(samePid) != std::wstring::npos && betaFile.find(samePid) != std::wstring::npos);
+            CHECK(alphaFile != betaFile && scopeOf(alphaFile) != scopeOf(betaFile));
+            CHECK(GetFileAttributesW(alphaFile.c_str()) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(betaFile.c_str()) != INVALID_FILE_ATTRIBUTES);
+            const auto alphaJson = readEntry(alphaFile), betaJson = readEntry(betaFile);
+            const std::wstring alphaScopeW = scopeOf(alphaFile), betaScopeW = scopeOf(betaFile);
+            const std::string alphaScope(alphaScopeW.begin(), alphaScopeW.end()), betaScope(betaScopeW.begin(), betaScopeW.end());
+            CHECK(alphaJson.find("\"scope\":\"" + alphaScope + "\"") != std::string::npos && alphaJson.find(alpha.Token()) != std::string::npos);
+            CHECK(betaJson.find("\"scope\":\"" + betaScope + "\"") != std::string::npos && betaJson.find(beta.Token()) != std::string::npos);
+            CHECK(alphaJson.find("prefix-alpha") == std::string::npos && betaJson.find("prefix-beta") == std::string::npos);
+            CHECK(alphaJson.find("\"port\":" + std::to_string(alpha.Port()) + ",") != std::string::npos &&
+                  betaJson.find("\"port\":" + std::to_string(beta.Port()) + ",") != std::string::npos);
+            // Each relay keeps answering its own token: the entries are independently usable.
+            auto ping = [](unsigned short port, const std::string& token) {
+                SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); CHECK(s != INVALID_SOCKET);
+                sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons(port);
+                CHECK(connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0);
+                const std::string line = "RUNNER-RELAY/1 " + token + " ping\n";
+                CHECK(send(s, line.data(), static_cast<int>(line.size()), 0) == static_cast<int>(line.size()));
+                std::string out; char buf[64]; int n;
+                while ((n = recv(s, buf, sizeof(buf), 0)) > 0) out.append(buf, n);
+                closesocket(s); return out;
+            };
+            CHECK(ping(alpha.Port(), alpha.Token()) == "RUNNER-RELAY/1 pong\n");
+            CHECK(ping(beta.Port(), beta.Token()) == "RUNNER-RELAY/1 pong\n");
+            CHECK(ping(alpha.Port(), beta.Token()).empty());
+            // Stopping one prefix's relay leaves the other prefix's entry in place.
+            CHECK(alpha.Stop()); CHECK(GetFileAttributesW(alphaFile.c_str()) == INVALID_FILE_ATTRIBUTES);
+            CHECK(GetFileAttributesW(betaFile.c_str()) != INVALID_FILE_ATTRIBUTES && readEntry(betaFile) == betaJson);
+            // The same prefix maps to the same scope again (a restarted game replaces its own name).
+            CHECK(SetEnvironmentVariableW(L"WINEPREFIX", L"/synthetic/prefix-alpha"));
+            TcpRelay again; CHECK(again.Start()); CHECK(again.RegistryFile() == alphaFile);
+            CHECK(again.Stop()); CHECK(beta.Stop());
+            CHECK(GetFileAttributesW(alphaFile.c_str()) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(betaFile.c_str()) == INVALID_FILE_ATTRIBUTES);
+            CHECK(SetEnvironmentVariableW(L"WINEPREFIX", savedLength ? saved : nullptr));
+        }
         CHECK(editor.Stop());
-        puts("SYNTHETIC Wine relay tests passed: token, channel, single request line, registry lifetime");
+        puts("SYNTHETIC Wine relay tests passed: token, channel, single request line, registry lifetime, same Wine PID in separate prefixes");
     }
     puts("SYNTHETIC inspector transport tests passed: fragmented/invalid/oversized frames, expiry, single-flight, recovery, cancellation, mutate channel outcomes");
 }

@@ -40,8 +40,8 @@ Each new behavior group was observed failing before its implementation (RED).
 
 ```js
 const runtime = require('./lib/runtime.cjs');
-await runtime.discover(); // [{ pid: number, pipe: String }]
-await runtime.snapshot(pid); // validated JSON; rejects invalid/stale/offline peers
+await runtime.discover(); // Windows: [{ pid, pipe }]; Wine relay: [{ pid, scope, endpoint }]
+await runtime.snapshot(entry); // a discovered entry (or a PID); validated JSON; rejects invalid/stale/offline peers
 ```
 
 * Pipe: `\\.\pipe\RunnerEditor-<decimal PID>`; local Windows pipes only, no TCP.
@@ -131,12 +131,30 @@ In particular, YYC does **not** imply support for loose GML or bytecode replacem
   reconnection was verified live on 2026-12-17 (ROADMAP 14,
   `docs/testing/ingame-test-session.md`). Dwarf Eats Mountain and live Aurie unload
   remain unverified.
-* Linux registry entries: under Proton the `unixPid`/`unixStart` written by
-  `UnixIdentity()` are wineserver's, not the game's (Wine serves `/proc/self/stat` from
-  wineserver). wineserver also keeps an exited process's listening socket open. So after a
-  chapter change the old entry looks alive and its port still accepts connections. The
-  client treats a wineserver identity as unknown and lists the entry only if the bridge
-  answers a snapshot request.
+* Linux registry entries: under Wine/Proton the relay publishes
+  `RunnerEditor-<wine pid>-<scope>.json` = `{protocol, pid, scope, port, token, unixPid?, unixStart?}`
+  in `RUNNER_STUDIO_RUNTIME_DIR`, else `$XDG_CACHE_HOME/runner-studio`, else
+  `~/.cache/runner-studio`. Wine PIDs are unique only inside one prefix (Dwarf is always 32),
+  so `scope` is the first 128 bits (hex) of SHA-256 over the prefix path (`WINEPREFIX`, else
+  `$HOME/.wine`); the path itself is never written. `discover()` then returns
+  `{ pid, scope, endpoint }`, and every client call takes that entry; a bare PID still
+  works while only one entry uses it and is refused as ambiguous otherwise. Entries from
+  older relays (`RunnerEditor-<pid>.json`, no `scope`) are still listed with `scope: null`.
+  An entry whose body disagrees with its name is invalid: never listed, never deleted.
+  `TcpRelay::Stop` and discovery's stale-entry pruning delete a file only while it still
+  holds the token that was published or judged stale.
+* Liveness: `unixPid`/`unixStart` written by `UnixIdentity()` are wineserver's, not the
+  game's (Wine serves `/proc/self/stat` from wineserver), and wineserver keeps an exited
+  process's listening socket open. So an entry is listed only if the relay answers an
+  authenticated `RUNNER-RELAY/1 <token> ping` with `RUNNER-RELAY/1 pong`.
+* Live check (DELTARUNE under proton-cachyos-slr, 2026-12-19): launcher (Wine PID 424) and a
+  SYNTHETIC relay in a second prefix (Wine PID 32) were listed under different scopes. After
+  the switch to Chapter 2 (PID 844) the exited launcher's port still accepted connections
+  (wineserver) but never answered the ping. It was hidden and its file kept, and both files
+  were pruned once the prefix's wineserver exited. Chapter 2 answered snapshot and inspector
+  reads. Runner Studio listed only `Inspect process 32` and `Inspect process 844`, and the
+  write-state labels were correct for read-only, enabled and disabled. `build.sh test` does
+  not rebuild `RunnerEditor.dll`: run `build.sh` before installing.
 
 ## Read-only inspector v2
 

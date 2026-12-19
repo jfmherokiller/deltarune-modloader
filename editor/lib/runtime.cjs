@@ -34,7 +34,7 @@ const CHANNEL_PIPES = { snapshot: pipeFor, inspect: pid => `\\\\.\\pipe\\RunnerI
   mutate: pid => `\\\\.\\pipe\\RunnerMutate-${pid}` };
 // Linux/macOS: the game runs under Wine/Proton, whose named pipes are invisible to native
 // processes. RunnerEditor.dll then also listens on 127.0.0.1 and publishes
-// RunnerEditor-<pid>.json {protocol, pid, port, token} in this directory (see runtime/README.md).
+// RunnerEditor-<pid>-<scope>.json {protocol, pid, scope, port, token} in this directory (see runtime/README.md).
 function registryDir() {
   const os = require('node:os');
   const path = require('node:path');
@@ -43,11 +43,38 @@ function registryDir() {
   if (process.env.XDG_CACHE_HOME) return path.join(process.env.XDG_CACHE_HOME, 'runner-studio');
   return path.join(os.homedir(), '.cache', 'runner-studio');
 }
-const REGISTRY_NAME = /^RunnerEditor-([1-9][0-9]{0,9})\.json$/;
-async function registryEntry(pid) {
+// RunnerEditor-<wine pid>-<prefix scope>.json. A Wine PID is unique only inside its prefix, so
+// the relay adds a 128-bit hash of the prefix (TcpRelay.cpp PrefixIdentity). Older relays wrote
+// RunnerEditor-<wine pid>.json without a scope; those legacy entries are still read (scope null).
+const REGISTRY_NAME = /^RunnerEditor-([1-9][0-9]{0,9})(?:-([0-9a-f]{32}))?\.json$/;
+const validScope = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
+const registryName = (pid, scope) => scope ? `RunnerEditor-${pid}-${scope}.json` : `RunnerEditor-${pid}.json`;
+// A runtime reference is a discovered entry {pid, scope} (scope null = legacy entry) or a bare
+// PID (scope undefined), which resolves only while exactly one registry entry uses that PID.
+function runtimeRef(value) {
+  if (validPid(value)) return { pid: value, scope: undefined };
+  // Windows discovery entries carry no scope (pipe names are system-wide): same as a bare PID.
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !validPid(value.pid) ||
+      !(value.scope === undefined || value.scope === null || validScope(value.scope)))
+    throw new TypeError('PID must be an integer between 1 and 4294967295 or a discovered runtime entry');
+  return { pid: value.pid, scope: value.scope };
+}
+const notRegistered = pid => Object.assign(new Error(`No runtime registered for PID ${pid}`), { code: 'ENOENT' });
+async function registryEntry(runtime) {
   const fs = require('node:fs/promises');
   const path = require('node:path');
-  const file = path.join(registryDir(), `RunnerEditor-${pid}.json`);
+  const ref = runtimeRef(runtime);
+  let scope = ref.scope;
+  if (scope === undefined) {
+    let names;
+    try { names = await fs.readdir(registryDir()); }
+    catch (error) { if (error.code === 'ENOENT') throw notRegistered(ref.pid); throw error; }
+    const matches = names.map(name => REGISTRY_NAME.exec(name)).filter(match => match && Number(match[1]) === ref.pid);
+    if (matches.length > 1) throw new Error(`Multiple runtimes use Wine PID ${ref.pid} (separate Wine prefixes); choose one from discovery`);
+    if (!matches.length) throw notRegistered(ref.pid);
+    scope = matches[0][2] ?? null;
+  }
+  const file = path.join(registryDir(), registryName(ref.pid, scope));
   let value;
   try {
     const handle = await fs.open(file, 'r');
@@ -57,16 +84,26 @@ async function registryEntry(pid) {
       value = JSON.parse(await handle.readFile('utf8'));
     } finally { await handle.close(); }
   } catch (error) {
-    if (error.code === 'ENOENT') throw Object.assign(new Error(`No runtime registered for PID ${pid}`), { code: 'ENOENT' });
+    if (error.code === 'ENOENT') throw notRegistered(ref.pid);
     throw error;
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 1 || value.pid !== pid ||
+  // The scope inside the file must agree with its name; a legacy file carries none.
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 1 || value.pid !== ref.pid ||
+      (scope ? value.scope !== scope : value.scope !== undefined) ||
       !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 ||
       typeof value.token !== 'string' || !/^[0-9a-f]{64}$/.test(value.token) ||
       (value.unixPid !== undefined && (!Number.isInteger(value.unixPid) || value.unixPid < 1)) ||
       (value.unixStart !== undefined && (typeof value.unixStart !== 'string' || !/^[0-9]{1,20}$/.test(value.unixStart))))
     throw new Error('Runtime registry entry is invalid');
-  return { file, port: value.port, token: value.token, unixPid: value.unixPid, unixStart: value.unixStart };
+  return { file, pid: value.pid, scope, port: value.port, token: value.token, unixPid: value.unixPid, unixStart: value.unixStart };
+}
+// Deletes a stale entry only while the file still holds the token that was judged stale, so a
+// relay that has just (re)published the same name keeps its entry (same rule as TcpRelay::Stop).
+async function removeStale(entry) {
+  const fs = require('node:fs/promises');
+  let current;
+  try { current = JSON.parse(await fs.readFile(entry.file, 'utf8')); } catch { return; }
+  if (current && current.token === entry.token) await fs.rm(entry.file, { force: true });
 }
 // True/false when the entry names its Unix process (pid + start time), null when it does not.
 async function processAlive(entry) {
@@ -85,14 +122,44 @@ async function processAlive(entry) {
   } catch { return false; }
   return true;
 }
-// True when the bridge answers a snapshot request at all (any age), within the usual deadline.
-async function answers(pid) {
-  try { await readFrame(pid, 'snapshot', MAX_MESSAGE_BYTES, value => value); return true; } catch { return false; }
+// A successful TCP handshake is insufficient under Wine: wineserver retains an exited
+// process's listener. The relay itself must acknowledge this authenticated, pipe-free ping.
+// Resolves 'pong' (a live relay), 'dead' (refused, closed or a wrong reply: the entry is stale)
+// or 'silent' (accepted but no reply in time). Silent is either a busy machine or a listener
+// that wineserver keeps for an exited process; it is not listed, but it is not deleted either,
+// so a live game that was merely slow is listed again by the next discovery.
+const RELAY_PING_MS = 1000;
+function relayPing(entry) {
+  return new Promise(resolve => {
+    const socket = net.createConnection({ host: '127.0.0.1', port: entry.port });
+    let data = Buffer.alloc(0), settled = false;
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish('silent'), RELAY_PING_MS);
+    socket.once('connect', () => socket.write(`RUNNER-RELAY/1 ${entry.token} ping\n`));
+    socket.on('error', () => finish('dead'));
+    socket.on('end', () => finish('dead'));
+    socket.on('close', () => finish('dead'));
+    socket.on('data', chunk => {
+      if (data.length + chunk.length > 32) return finish('dead');
+      data = Buffer.concat([data, chunk]);
+      const newline = data.indexOf(10);
+      if (newline < 0) return;
+      finish(data.subarray(0, newline).toString('utf8') === 'RUNNER-RELAY/1 pong' ? 'pong' : 'dead');
+    });
+  });
 }
-async function snapshot(pid) {
-  return readFrame(pid, 'snapshot', MAX_MESSAGE_BYTES, value => validate(value, pid));
+async function snapshot(runtime) {
+  const ref = runtimeRef(runtime);
+  return readFrame(ref, 'snapshot', MAX_MESSAGE_BYTES, value => validate(value, ref.pid));
 }
-async function inspect(pid, query) {
+async function inspect(runtime, query) {
+  const ref = runtimeRef(runtime);
   if (!query || Array.isArray(query) || typeof query !== 'object' ||
       !['globals', 'instances', 'instance'].includes(query.kind)) throw new TypeError('Invalid inspector query kind');
   const allowed = query.kind === 'instance' ? ['kind', 'offset', 'instanceId'] : ['kind', 'offset'];
@@ -102,8 +169,8 @@ async function inspect(pid, query) {
   if (query.kind === 'instance' && (!Number.isInteger(query.instanceId) || query.instanceId < 0 || query.instanceId > 2147483647))
     throw new TypeError('Invalid inspector instance ID');
   const command = query.kind === 'instance' ? `instance ${query.instanceId}` : query.kind;
-  return readFrame(pid, 'inspect', 65536,
-    value => validateInspector(value, pid, query.kind, query.instanceId ?? null, offset), `${command} ${offset}\n`);
+  return readFrame(ref, 'inspect', 65536,
+    value => validateInspector(value, ref.pid, query.kind, query.instanceId ?? null, offset), `${command} ${offset}\n`);
 }
 function validateInspector(value, pid, kind, target, offset) {
   const string = (text, max = 512) => typeof text === 'string' && Buffer.byteLength(text) <= max;
@@ -132,13 +199,14 @@ function validateInspector(value, pid, kind, target, offset) {
   }
   return value;
 }
-async function readFrame(pid, channel, maxBytes, validateFrame, request) {
-  if (!validPid(pid)) throw new TypeError('PID must be an integer between 1 and 4294967295');
+async function readFrame(runtime, channel, maxBytes, validateFrame, request) {
+  const ref = runtimeRef(runtime);
+  const pid = ref.pid;
   const started = performance.now();
   let target, preamble = '';
   if (process.platform === 'win32') target = CHANNEL_PIPES[channel](pid);
   else {
-    const entry = await registryEntry(pid);
+    const entry = await registryEntry(ref);
     if (await processAlive(entry) === false) throw new Error(`Runtime for PID ${pid} has exited`);
     target = { host: '127.0.0.1', port: entry.port };
     preamble = `RUNNER-RELAY/1 ${entry.token} ${channel}\n`;
@@ -201,8 +269,9 @@ function validateSession(value, pid) {
     throw new Error('Invalid write session protocol/schema');
   return value;
 }
-async function session(pid) {
-  return readFrame(pid, 'mutate', MUTATE_MAX_BYTES, value => validateSession(value, pid), 'session\n');
+async function session(runtime) {
+  const ref = runtimeRef(runtime);
+  return readFrame(ref, 'mutate', MUTATE_MAX_BYTES, value => validateSession(value, ref.pid), 'session\n');
 }
 function validateWriteReply(value, pid, requestId, ops) {
   const typed = v => v === null || (v && typeof v === 'object' && !Array.isArray(v) && boundedText(v.type, 64) && boundedText(v.value));
@@ -236,22 +305,24 @@ function writeLine(nonce, requestId, field) {
   if (Buffer.byteLength(line) > 2048) throw new TypeError('Write request is too large');
   return line;
 }
-async function writeStatus(pid, nonce, requestId) {
+async function writeStatus(runtime, nonce, requestId) {
+  const ref = runtimeRef(runtime);
   if (typeof nonce !== 'string' || !NONCE.test(nonce) || typeof requestId !== 'string' || !REQUEST_ID.test(requestId))
     throw new TypeError('Invalid write status query');
-  return readFrame(pid, 'mutate', MUTATE_MAX_BYTES, value => validateWriteReply(value, pid, requestId, ['status']), `status ${nonce} ${requestId}\n`);
+  return readFrame(ref, 'mutate', MUTATE_MAX_BYTES, value => validateWriteReply(value, ref.pid, requestId, ['status']), `status ${nonce} ${requestId}\n`);
 }
 // Resolves to the runner's verdict. Invalid input throws TypeError before anything is sent.
 // Transport failures and "unknown" replies never resend the write: they ask for its status.
-async function writeScalar(pid, nonce, field, requestId = require('node:crypto').randomUUID()) {
+async function writeScalar(runtime, nonce, field, requestId = require('node:crypto').randomUUID()) {
+  const ref = runtimeRef(runtime);
+  const pid = ref.pid;
   const line = writeLine(nonce, requestId, field);
-  if (!validPid(pid)) throw new TypeError('PID must be an integer between 1 and 4294967295');
   let first, failure;
-  try { first = await readFrame(pid, 'mutate', MUTATE_MAX_BYTES, value => validateWriteReply(value, pid, requestId, ['write']), line); }
+  try { first = await readFrame(ref, 'mutate', MUTATE_MAX_BYTES, value => validateWriteReply(value, pid, requestId, ['write']), line); }
   catch (error) { failure = error; }
   if (first && first.outcome !== 'unknown') return first;
   try {
-    const status = await writeStatus(pid, nonce, requestId);
+    const status = await readFrame(ref, 'mutate', MUTATE_MAX_BYTES, value => validateWriteReply(value, pid, requestId, ['status']), `status ${nonce} ${requestId}\n`);
     if (status.outcome === 'unknown' && status.code === 'notFound')
       return { ...status, op: 'write', outcome: 'rejected', code: 'notDelivered', error: 'The write never reached the game thread; nothing was written.' };
     if (status.outcome !== 'unknown') return { ...status, op: 'write', reconciled: true };
@@ -261,40 +332,25 @@ async function writeScalar(pid, nonce, field, requestId = require('node:crypto')
     before: null, after: null, matches: false, backend: null, room: null,
     error: `No confirmed result (${reason}). The write may or may not have happened; refresh to see the current value.` };
 }
-// Registry entries outlive a crashed game. Drop those whose port no longer accepts.
-function listening(port) {
-  return new Promise(resolve => {
-    const socket = net.createConnection({ host: '127.0.0.1', port });
-    const done = alive => { socket.destroy(); resolve(alive); };
-    socket.setTimeout(300, () => done(true)); // busy, not dead
-    socket.once('connect', () => done(true));
-    socket.once('error', error => done(error.code !== 'ECONNREFUSED'));
-  });
-}
 async function discoverRegistry() {
   const fs = require('node:fs/promises');
-  const path = require('node:path');
   let names;
   try { names = await fs.readdir(registryDir()); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-  const pids = [...new Set(names.map(name => REGISTRY_NAME.exec(name)).filter(Boolean)
-    .map(match => Number(match[1])).filter(validPid))].sort((a, b) => a - b).slice(0, 256);
-  const remove = pid => fs.rm(path.join(registryDir(), `RunnerEditor-${pid}.json`), { force: true });
-  const found = await Promise.all(pids.map(async pid => {
+  const entries = names.map(name => {
+    const match = REGISTRY_NAME.exec(name);
+    return match ? { pid: Number(match[1]), scope: match[2] ?? null } : null;
+  }).filter(entry => entry && validPid(entry.pid)).slice(0, 256);
+  const found = await Promise.all(entries.map(async ref => {
     let entry;
-    try { entry = await registryEntry(pid); } catch { return null; }
+    try { entry = await registryEntry(ref); } catch { return null; } // malformed: never listed, left alone
     const alive = await processAlive(entry);
-    if (alive === false) { await remove(pid); return null; }
-    if (alive === null) {
-      if (!await listening(entry.port)) { await remove(pid); return null; }
-      // The port may belong to an exited process whose socket wineserver still holds: only a
-      // bridge that answers a snapshot request (stale or not) is listed. The entry is kept, so a
-      // briefly stalled game is listed again once it answers.
-      if (entry.unixPid !== undefined && !await answers(pid)) return null;
-    }
-    return { pid, endpoint: `tcp://127.0.0.1:${entry.port}` };
+    const ping = alive === false ? 'dead' : await relayPing(entry);
+    if (ping === 'dead') { await removeStale(entry); return null; }
+    if (ping === 'silent') return null;
+    return { pid: entry.pid, scope: entry.scope, endpoint: `tcp://127.0.0.1:${entry.port}` };
   }));
-  return found.filter(Boolean);
+  return found.filter(Boolean).sort((a, b) => a.pid - b.pid || (a.scope ?? '').localeCompare(b.scope ?? ''));
 }
 async function discover() {
   if (process.platform !== 'win32') return discoverRegistry();
@@ -310,4 +366,4 @@ async function discover() {
       .sort((a, b) => a - b).slice(0, 256).map(pid => ({ pid, pipe: pipeFor(pid) }));
   } finally { clearTimeout(timer); }
 }
-module.exports = { discover, snapshot, inspect, registryDir, session, writeScalar, writeStatus, writeLine };
+module.exports = { discover, snapshot, inspect, registryDir, registryEntry, session, writeScalar, writeStatus, writeLine };

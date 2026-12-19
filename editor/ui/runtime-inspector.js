@@ -2,7 +2,7 @@
 // The renderer only consumes display strings. It never evaluates GML. Tier B scalar writes
 // (ROADMAP 13) are explicit: Enable writes per connection, then edit one value cell at a time
 // (Enter applies, Escape discards). The runner checks the expected value and reports readback.
-window.createRuntimeInspector = function createRuntimeInspector(api) {
+window.createRuntimeInspector = function createRuntimeInspector(api, { onWriteStateChange = () => {} } = {}) {
   const $ = selector => document.querySelector(selector);
   const LIMIT = 4096, HISTORY_LIMIT = 50;
   const scalar = window.RunnerScalar;
@@ -15,7 +15,7 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
   const empty = () => ({rows:[],more:false,busy:false,error:'',sample:null,ticket:0});
   let fields=empty(), instances=empty();
   let scriptRows=[], scriptSort={key:'calls',descending:true};
-  let pid=null, room=null, capable=false, visible=false, mode='globals', selected=null, generation=0;
+  let pid=null, runtime=null, room=null, capable=false, visible=false, mode='globals', selected=null, generation=0;
   // Writes: capability from telemetry; `writes` is this connection's authorization.
   let writeCapable=false, writes={enabled:false,busy:false,runnerType:null}, editing=null, writeNotice=null;
   let rowState=new Map(), history=[];
@@ -142,7 +142,7 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
     const currentGeneration=generation, currentPid=pid;
     writes.busy=true; renderWrites();
     let result;
-    try { result=await api.write(currentPid,field); }
+    try { result=await api.write(runtime,field); }
     catch(error) { result={outcome:'rejected',code:'client',error:(error.message || String(error)).replace(/^Error invoking remote method '[^']+': (Error: )?/,''),before:null,after:null,matches:false}; }
     if(pid!==currentPid) return null; // disconnected or another process: history was cleared
     writes.busy=false;
@@ -212,12 +212,13 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
     button.hidden=!(available() && writeCapable);
     button.textContent=writes.enabled ? 'Disable writes' : 'Enable writes…';
     button.disabled=writes.busy;
+    onWriteStateChange(writes.enabled);
     renderWriteStatus();
   }
   function revokeWrites(message) {
-    const wasEnabled=writes.enabled, revokePid=pid;
+    const wasEnabled=writes.enabled, revokeRuntime=runtime;
     writes={enabled:false,busy:false,runnerType:null}; editing=null;
-    if(wasEnabled && revokePid!==null && typeof api.revokeWrites==='function') api.revokeWrites(revokePid).catch(()=>{});
+    if(wasEnabled && revokeRuntime!==null && typeof api.revokeWrites==='function') api.revokeWrites(revokeRuntime).catch(()=>{});
     if(message) setWriteNotice(message,'info');
     renderFields(); renderHistory(); renderWrites();
   }
@@ -228,10 +229,10 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
     dialog.showModal();
     await new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}));
     if(dialog.returnValue!=='enable' || !available() || !writeCapable) return;
-    const currentPid=pid, currentGeneration=generation;
+    const currentPid=pid, currentRuntime=runtime, currentGeneration=generation;
     writes.busy=true; renderWrites();
     try {
-      const granted=await api.authorizeWrites(currentPid);
+      const granted=await api.authorizeWrites(currentRuntime);
       if(pid!==currentPid) return;
       writes={enabled:true,busy:false,runnerType:granted.runnerType};
       setWriteNotice(`Writes enabled for process ${currentPid}. Double-click a value (or select it and press Enter) to edit; Enter applies, Escape discards.`,'info');
@@ -322,7 +323,7 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
       state===(section==='fields' ? fields : instances) && state.ticket===ticket;
     state.busy=true; state.error=''; notice=''; render();
     try {
-      const result=await api.inspect(currentPid,query);
+      const result=await api.inspect(runtime,query);
       if(!current()) return;
       if(result.error!==null) throw new Error(result.error || 'The bridge reported an inspection error');
       if(result.room!==currentRoom) {
@@ -375,7 +376,8 @@ window.createRuntimeInspector = function createRuntimeInspector(api) {
       if(value && available() && mode!=='scripts' && !fields.sample && !instances.sample && !fields.busy && !instances.busy && !fields.error && !instances.error)
         request(mode==='globals' ? 'fields' : 'instances');
     },
-    snapshot(sample) {
+    snapshot(sample, nextRuntime=sample.pid) {
+      runtime=nextRuntime;
       if(Array.isArray(sample.scripts)) scriptRows=sample.scripts;
       const wasConnected=pid!==null;
       const nextCapability=sample.capabilities?.inspectVariables===true && typeof api.inspect==='function';
