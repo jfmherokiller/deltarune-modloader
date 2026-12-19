@@ -138,6 +138,28 @@ synthetic mod fixtures. Named-pipe fixtures test the protocol, **not** in-game
 compatibility. Real-game checks must be reported separately. Test fixtures do not
 redistribute decompiled game code.
 
+Automated runs never need a person. Every UI test, `scripts/live-probe.cjs` and the
+`tests/live/` drivers launch through `scripts/studio-automation.cjs`, which:
+
+- passes `--test-discard-unsaved-on-close`, so closing with a dirty editor buffer drops it
+  instead of showing the native *Keep editing / Discard and close* prompt (Playwright cannot
+  answer a synchronous native dialog). The main process honours the switch only when an
+  automation client also holds a remote-debugging port (`lib/close-guard.cjs`); a normal
+  launch always prompts, with or without the switch, and the renderer never sees it;
+- bounds every close to 10 s, then kills Electron and fails the test instead of hanging;
+- removes the temporary `--user-data-dir` profile even when the test or the close failed
+  (`settle()` runs every cleanup step).
+
+Renderer `confirm()` prompts (close a dirty tab, open another mod, Apply live) are page
+dialogs: Playwright dismisses them unless the test registers `page.once('dialog', …)`.
+`tests/ui.e2e.cjs` covers both close paths: a dirty GML buffer after Apply live closes
+without a prompt, and a normal launch still asks (the native dialog is stubbed in the main
+process, never shown). Linux without X: `xvfb-run -a -s '-screen 0 1920x1200x24' npm run
+test:ui`, or a headless Wayland compositor (`weston --backend=headless --socket=NAME
+--width=1920 --height=1200`, then `WAYLAND_DISPLAY=NAME npm run test:ui` with `DISPLAY`
+unset). The screen must fit the 1460×940 window: on a smaller one (xvfb-run's default
+640×480, weston's 1024×640) the Runtime Explorer footer covers rows and writes.e2e fails.
+
 ## Security boundaries
 
 The renderer is sandboxed, has no Node integration, and uses a narrow preload API.

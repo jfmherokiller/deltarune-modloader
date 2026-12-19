@@ -51,12 +51,16 @@ app.whenReady().then(async () => {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
+  // Unsaved buffers: people get a native prompt; automated runs (see lib/close-guard.cjs) close.
+  const closeGuard = require('./lib/close-guard.cjs');
+  const automatedDiscard = closeGuard.automatedDiscard(app.commandLine);
+  if (automatedDiscard) console.log('Runner Studio: automated run, unsaved changes are discarded on close');
   window.webContents.on('will-prevent-unload', event => {
-    const choice = dialog.showMessageBoxSync(window, {
-      type: 'warning', buttons: ['Keep editing', 'Discard and close'], defaultId: 0, cancelId: 0,
+    const discard = closeGuard.discardOnUnload(automatedDiscard, () => dialog.showMessageBoxSync(window, {
+      type: 'warning', buttons: ['Keep editing', 'Discard and close'], defaultId: closeGuard.KEEP, cancelId: closeGuard.KEEP,
       title: 'Unsaved loose files', message: 'Close without saving your changes?'
-    });
-    if (choice === 1) event.preventDefault();
+    }));
+    if (discard) event.preventDefault(); // preventDefault on will-prevent-unload lets the unload proceed
   });
   handle('workspace:initial', () => argument ? open(argument.slice('--workspace='.length)) : null);
   handle('workspace:choose', async () => {

@@ -3,12 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { _electron: electron } = require('playwright');
 const net = require('node:net');
 const { listenChannel, WINDOWS } = require('./transport-fixture.cjs');
-const { electronPath } = require('../scripts/electron-path.cjs');
-// Native Electron for this OS even when node_modules came from the other OS (shared checkout).
-const launch = async options => electron.launch({ executablePath: await electronPath(), ...options });
+// Native Electron for this OS, a temporary profile, bounded close and no unsaved-changes prompt.
+const { launchStudio, settle, CLOSE_TIMEOUT_MS } = require('../scripts/studio-automation.cjs');
 
 // Both endpoints are synthetic fixtures; no game is installed or launched.
 async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine prefix (relay registry) identity
@@ -67,12 +65,10 @@ async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine p
     await Promise.all([stop(telemetry),stop(inspector),stop(live)]);
   }};
 }
-async function launchFixture(args=[]) {
-  const profile=await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(),'runner-inspector-ui-'));
-  const app=await launch({args:[path.resolve(__dirname,'..'),`--user-data-dir=${profile}`,...args]});
-  // The buttons are in the HTML before studio.js wires them: a click before 'load' does nothing.
-  const page=await app.firstWindow(); await page.waitForLoadState('load'); page.setDefaultTimeout(6000);
-  return {app,page,async close(){await app.close();await fs.rm(profile,{recursive:true,force:true});}};
+async function launchFixture(args=[],options={}) {
+  const ui=await launchStudio({args,profile:'runner-inspector-ui-',...options});
+  ui.page.setDefaultTimeout(6000);
+  return ui;
 }
 async function connectFixture(page,pid) {
   await page.getByRole('button',{name:'Connect',exact:true}).click();
@@ -108,7 +104,7 @@ test('Runtime Explorer reads paged typed globals without a mod and never interpr
     assert.equal(await page.locator('#runtime-fields tbody tr').count(),64);
     assert.equal(await page.getByRole('button',{name:'Apply live',exact:true}).isDisabled(),true);
     assert.match(await page.locator('#runtime-sample-age').innerText(),/ago|ms|seconds/);
-  } finally {if(ui) await ui.close();await fixture.close();}
+  } finally {await settle(ui?.close,fixture.close);}
 });
 
 test('Script panel filters and sorts GmScriptHooks call-count snapshots', {timeout:30000}, async()=>{
@@ -126,7 +122,7 @@ test('Script panel filters and sorts GmScriptHooks call-count snapshots', {timeo
     await page.getByRole('searchbox',{name:'Filter scripts',exact:true}).fill('');
     await page.getByRole('button',{name:'Name',exact:true}).click();
     assert.equal(await page.locator('#runtime-scripts tbody tr td').first().innerText(),'gml_Script_fixture_cold');
-  } finally {if(ui) await ui.close();await fixture.close();}
+  } finally {await settle(ui?.close,fixture.close);}
 });
 
 test('instance groups page independently and late target responses never repaint another selection', {timeout:30000}, async()=>{
@@ -166,7 +162,7 @@ test('instance groups page independently and late target responses never repaint
     await page.waitForFunction(()=>document.querySelector('#runtime-instance-status').textContent.includes('1 loaded'));
     assert.equal(await page.locator('#runtime-fields tbody tr').count(),0);
     assert.equal(await page.getByRole('button',{name:'Refresh fields',exact:true}).isDisabled(),true);
-  } finally {if(ui) await ui.close();await fixture.close();}
+  } finally {await settle(ui?.close,fixture.close);}
 });
 
 test('failed pages and room changes clear values, and same-PID reconnect invalidates pending requests', {timeout:40000}, async()=>{
@@ -210,7 +206,7 @@ test('failed pages and room changes clear values, and same-PID reconnect invalid
     assert.equal(await page.locator('#runtime-fields tbody tr').count(),0);
     assert.equal(await page.locator('#runtime-object-groups button').count(),0);
     assert.equal(await page.locator('#runtime-sample-age').innerText(),'No variable sample');
-  } finally {if(ui) await ui.close();await fixture.close();}
+  } finally {await settle(ui?.close,fixture.close);}
 });
 
 test('a lost runtime is followed to the one new process (chapter change) but never to a pre-existing one', {timeout:60000}, async()=>{
@@ -249,7 +245,7 @@ test('a lost runtime is followed to the one new process (chapter change) but nev
     await next.close(); next=await syntheticInspector(process.pid+800000);
     await page.waitForTimeout(2500);
     assert.equal(await page.locator('#runtime-status').innerText(),'Disconnected');
-  } finally { if(ui) await ui.close(); await first.close(); await bystander.close(); if(next) await next.close(); }
+  } finally { await settle(ui?.close, first.close, bystander.close, next?.close); }
 });
 
 test('the same Wine PID in two prefixes lists two choices and connects to the chosen one', {timeout:60000, skip:WINDOWS}, async()=>{
@@ -276,7 +272,7 @@ test('the same Wine PID in two prefixes lists two choices and connects to the ch
     assert.equal(await page.locator('#runtime-status').innerText(),'Connected');
     assert.match(await page.locator('#runtime-details').innerText(),/SYNTHETIC_prefix_beta/);
     assert.equal(alpha.state.commands.length,0);
-  } finally { if(ui) await ui.close(); await alpha.close(); await beta.close(); }
+  } finally { await settle(ui?.close, alpha.close, beta.close); }
 });
 
 test('loaded-row cap also bounds a short final page and reports omitted rows honestly', {timeout:60000}, async()=>{
@@ -299,7 +295,7 @@ test('loaded-row cap also bounds a short final page and reports omitted rows hon
     await page.getByRole('button',{name:'Refresh fields',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('#runtime-field-status').textContent.includes('63 loaded'));
     assert.equal(await page.getByRole('button',{name:'Load more fields',exact:true}).isDisabled(),false);
-  } finally {if(ui) await ui.close();await fixture.close();}
+  } finally {await settle(ui?.close,fixture.close);}
 });
 
 test('older telemetry bridges retain the update-needed message across explorer tabs', {timeout:30000}, async()=>{
@@ -313,7 +309,7 @@ test('older telemetry bridges retain the update-needed message across explorer t
     assert.match(await page.locator('#runtime-notice').innerText(),/Connector update needed/);
     assert.deepEqual(fixture.state.commands,[]);
     assert.equal(await page.locator('#runtime-content').isVisible(),false);
-  } finally {if(ui) await ui.close();await fixture.close();}
+  } finally {await settle(ui?.close,fixture.close);}
 });
 
 test('runtime panel connects through a SYNTHETIC local bridge and clears stale state', { timeout: 30000 }, async () => {
@@ -323,10 +319,9 @@ test('runtime panel connects through a SYNTHETIC local bridge and clears stale s
     runnerType:'unknown',capabilities:{inspect:true,liveCode:false,liveAssets:false}
   }) + '\n'));
   await listenChannel(server,'snapshot',pid);
-  let app;
+  let ui;
   try {
-    app = await launch({args:[path.resolve(__dirname,'..')]});
-    const page = await app.firstWindow(); await page.waitForLoadState('load'); page.setDefaultTimeout(6000);
+    ui = await launchFixture(); const {page} = ui;
     await page.getByRole('button',{name:'Connect',exact:true}).click();
     await page.getByRole('button',{name:`Inspect process ${pid}`,exact:true}).click();
     await page.waitForFunction(() => document.querySelector('#runtime-status').textContent === 'Connected');
@@ -336,17 +331,14 @@ test('runtime panel connects through a SYNTHETIC local bridge and clears stale s
     await page.waitForFunction(() => document.querySelector('#runtime-status').textContent === 'Reconnecting…');
     assert.doesNotMatch(await page.locator('#runtime-details').innerText(),/SYNTHETIC_fixture_room/);
   } finally {
-    if(app) await app.close();
-    if(server.listening) await new Promise(resolve => server.close(resolve));
+    await settle(ui?.close, () => server.listening && new Promise(resolve => server.close(resolve)));
   }
 });
 
-test('desktop starts with an honest disconnected state and local-only renderer', async () => {
-  const profile = await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), 'dr-editor-ui-'));
-  let app;
+test('desktop starts with an honest disconnected state and local-only renderer', {timeout:30000}, async () => {
+  let ui;
   try {
-    app = await launch({ args: [path.resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
-    const page = await app.firstWindow(); await page.waitForLoadState('load');
+    ui = await launchFixture(); const {page} = ui;
     await page.getByRole('button', { name: 'Open Mod', exact: true }).waitFor();
     assert.equal(await page.locator('#runtime-status').innerText(), 'Disconnected');
     assert.equal(await page.getByRole('button', { name: 'Apply live', exact: true }).isDisabled(), true);
@@ -357,8 +349,7 @@ test('desktop starts with an honest disconnected state and local-only renderer',
     await page.locator('#runtime-dialog').waitFor({state:'visible'});
     assert.match(await page.locator('#runtime-dialog').innerText(), /read-only/);
   } finally {
-    if (app) await app.close();
-    await fs.rm(profile, { recursive: true, force: true });
+    if (ui) await ui.close();
   }
 });
 
@@ -384,7 +375,69 @@ test('Apply live authorizes, applies the active event buffer, and reverts withou
     assert.match(fixture.state.liveCommands.join(''),/revert a{32} /);
     await page.getByRole('button',{name:'Disconnect',exact:true}).click();
     await page.waitForTimeout(200);
-  } finally { if(ui) await ui.close(); await fixture.close(); await fs.rm(root,{recursive:true,force:true}); }
+  } finally { await settle(ui?.close, fixture.close, ()=>fs.rm(root,{recursive:true,force:true})); }
+});
+
+// Replace dialog.showMessageBoxSync in the main process: every call is counted and answered with
+// globalThis.__promptAnswer (0 = Keep editing, 1 = Discard and close), so no real dialog appears.
+async function stubUnsavedPrompt(app, answer) {
+  await app.evaluate(({dialog}, answer) => {
+    globalThis.__prompts ??= []; globalThis.__promptAnswer = answer;
+    dialog.showMessageBoxSync = (_window, options) => { globalThis.__prompts.push(options.message); console.log('SYNTHETIC unsaved prompt shown'); return globalThis.__promptAnswer; };
+  }, answer);
+}
+async function dirtyGmlBuffer(root) {
+  const relative='code/gml_GlobalScript_scr_fixture_live.gml';
+  await fs.mkdir(path.join(root,'code')); await fs.writeFile(path.join(root,relative),'function scr_fixture_live() { return 1; }\n');
+  return relative;
+}
+
+test('automated runs close a dirty GML buffer after Apply live without the unsaved-changes prompt', {timeout:45000}, async()=>{
+  const root=await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(),'runner-dirty-close-'));
+  const relative=await dirtyGmlBuffer(root);
+  const fixture=await syntheticInspector(); fixture.state.liveCode=true; let ui;
+  try {
+    ui=await launchFixture([`--workspace=${root}`]); const {app,page}=ui;
+    await page.locator(`[data-path="${relative}"]`).click();
+    await connectFixture(page,fixture.pid);
+    await page.waitForFunction(()=>!document.querySelector('#apply').disabled);
+    await page.locator('#code-editor').click(); // a real gesture: Chromium only asks beforeunload after user activation
+    await page.evaluate(()=>ace.edit('code-editor').setValue('function scr_fixture_live() { return 2; }\n',-1));
+    page.once('dialog',dialog=>dialog.accept());
+    await page.getByRole('button',{name:'Apply live',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#log').textContent.includes('Applied live:'));
+    assert.match(await page.locator('#save-state').innerText(),/Unsaved changes/);
+    // If the automated path were not taken, the stub answers "Keep editing": the close then never
+    // finishes and ui.close() fails after CLOSE_TIMEOUT_MS instead of hanging the run.
+    await stubUnsavedPrompt(app,0);
+    const output=[]; app.process().stdout.on('data',chunk=>output.push(String(chunk)));
+    const started=Date.now();
+    await ui.close(); ui=null;
+    assert.ok(Date.now()-started<CLOSE_TIMEOUT_MS);
+    assert.doesNotMatch(output.join(''),/SYNTHETIC unsaved prompt shown/);
+    assert.equal(await fs.readFile(path.join(root,relative),'utf8'),'function scr_fixture_live() { return 1; }\n');
+  } finally { await settle(ui?.close, fixture.close, ()=>fs.rm(root,{recursive:true,force:true})); }
+});
+
+test('a normal launch still asks before discarding a dirty buffer, and Keep editing keeps it', {timeout:45000}, async()=>{
+  const root=await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(),'runner-dirty-prompt-'));
+  const relative=await dirtyGmlBuffer(root); let ui;
+  try {
+    ui=await launchFixture([`--workspace=${root}`],{discardOnClose:false}); const {app,page}=ui;
+    await page.locator(`[data-path="${relative}"]`).click();
+    await page.locator('#code-editor').click();
+    await page.evaluate(()=>ace.edit('code-editor').setValue('function scr_fixture_live() { return 3; }\n',-1));
+    assert.match(await page.locator('#save-state').innerText(),/Unsaved changes/);
+    await stubUnsavedPrompt(app,0);
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close());
+    await page.waitForTimeout(500);
+    assert.deepEqual(await app.evaluate(()=>globalThis.__prompts),['Close without saving your changes?']);
+    assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),1);
+    assert.equal(await page.evaluate(()=>ace.edit('code-editor').getValue()),'function scr_fixture_live() { return 3; }\n');
+    await stubUnsavedPrompt(app,1); // Discard and close
+    await ui.close(); ui=null;
+    assert.equal(await fs.readFile(path.join(root,relative),'utf8'),'function scr_fixture_live() { return 1; }\n');
+  } finally { await settle(ui?.close, ()=>fs.rm(root,{recursive:true,force:true})); }
 });
 
 test('edit a real loose event, save it, search it, and preview a sprite', { timeout: 90000 }, async () => {
@@ -398,11 +451,9 @@ test('edit a real loose event, save it, search it, and preview a sprite', { time
   }
   await fs.writeFile(path.join(root, relative), 'var speed = 2; // sample\n');
   await fs.writeFile(path.join(root, 'sprites/spr_example_0.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+afo0AAAAASUVORK5CYII=', 'base64'));
-  let app;
+  let ui;
   try {
-    app = await launch({ args: [path.resolve(__dirname, '..'), `--workspace=${root}`, `--user-data-dir=${path.join(root, '.profile')}`] });
-    const page = await app.firstWindow(); await page.waitForLoadState('load');
-    page.setDefaultTimeout(6000);
+    ui = await launchFixture([`--workspace=${root}`]); const {page} = ui;
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.locator('[data-path="' + relative + '"]').click();
@@ -438,7 +489,6 @@ test('edit a real loose event, save it, search it, and preview a sprite', { time
     await page.waitForFunction(() => document.querySelector('#asset-preview img').naturalWidth === 1);
     assert.deepEqual(errors,[]);
   } finally {
-    if(app) await app.close();
-    await fs.rm(root,{recursive:true,force:true});
+    await settle(ui?.close, () => fs.rm(root,{recursive:true,force:true}));
   }
 });

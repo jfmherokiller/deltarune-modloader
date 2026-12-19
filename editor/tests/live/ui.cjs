@@ -4,8 +4,7 @@
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const ED = path.join(__dirname, '../..');
-const { _electron: electron } = require(path.join(ED, 'node_modules/playwright'));
-const { electronPath } = require(path.join(ED, 'scripts/electron-path.cjs'));
+const { launchStudio, closeStudio } = require(path.join(ED, 'scripts/studio-automation.cjs'));
 const { pid, all, field, shot, OUT } = require('./lib.cjs');
 const valueCell = (page, name) => page.locator('#runtime-fields tbody tr').filter({ has: page.locator('td:first-child', { hasText: new RegExp(`^${name}$`) }) }).locator('td:last-child');
 async function loadUntil(page, name) {
@@ -21,8 +20,7 @@ async function loadUntil(page, name) {
   const p = await pid();
   // Wine PIDs repeat across prefixes: a duplicated PID is labelled with its prefix hash.
   const choice = new RegExp(`^Inspect process ${p.pid ?? p}( \\(prefix ${p.scope ? p.scope.slice(0, 8) : ""}\\))?$`);
-  const app = await electron.launch({ executablePath: await electronPath(), args: [ED] });
-  const page = await app.firstWindow();
+  const { app, page } = await launchStudio({ profile: false });
   page.on('pageerror', e => console.log('renderer exception', String(e)));
   try {
     await page.waitForTimeout(3000);
@@ -86,5 +84,5 @@ async function loadUntil(page, name) {
     await page.getByRole('button', { name: choice }).click();
     await page.waitForTimeout(500);
     console.log('badge after reconnect:', await page.locator('#runtime-write-badge').innerText(), '| editable cells:', await page.locator('#runtime-fields td.editable').count());
-  } finally { await app.close(); }
+  } finally { await closeStudio(app); }
 })().catch(e => { console.error('ERR', e); process.exit(1); });

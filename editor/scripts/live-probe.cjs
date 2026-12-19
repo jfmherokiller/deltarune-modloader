@@ -11,11 +11,11 @@
 //
 //   node scripts/live-probe.cjs --out probe.jsonl [--global chapter] [--pid N] [--stop-file F]
 //
-// Stops (and closes the editor normally) when the stop file exists or on SIGINT/SIGTERM.
+// Stops (and closes the editor) when the stop file exists or on SIGINT/SIGTERM. The editor is
+// launched for automation (scripts/studio-automation.cjs): closing never waits for an
+// unsaved-changes prompt, and a close that does not finish within 10 s kills the editor.
 const fs = require('node:fs');
-const path = require('node:path');
-const { _electron: electron } = require('playwright');
-const { electronPath } = require('./electron-path.cjs');
+const { launchStudio, closeStudio } = require('./studio-automation.cjs');
 
 const args = {};
 for (let i = 2; i < process.argv.length; i++) {
@@ -54,8 +54,8 @@ async function readGlobal(page) {
 
 (async () => {
   fs.rmSync(stopFile, { force: true });
-  const app = await electron.launch({ executablePath: await electronPath(), args: [path.join(__dirname, '..')] });
-  const page = await app.firstWindow();
+  // Default profile (profile: false), as before; only the close behaviour is automated.
+  const { app, page } = await launchStudio({ profile: false });
   page.on('console', message => { if (message.type() === 'error') write({ event: 'renderer-error', text: message.text() }); });
   page.on('pageerror', error => write({ event: 'renderer-exception', text: String(error) }));
   write({ event: 'editor-started' });
@@ -63,7 +63,7 @@ async function readGlobal(page) {
   finally {
     await page.screenshot({ path: `${out}.png` }).catch(() => {});
     write({ event: 'editor-closing' });
-    await app.close();
+    await closeStudio(app);
     write({ event: 'editor-closed' });
   }
 })().catch(error => { write({ event: 'probe-error', error: error.stack || String(error) }); process.exit(1); });

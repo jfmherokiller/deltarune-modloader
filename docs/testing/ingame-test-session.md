@@ -47,7 +47,10 @@ All three are marked done in `docs/ROADMAP.md`.
   connects through **Connect → Inspect process N** as a user would, and opens the Runtime
   Explorer. It then writes every status/process/room change and every editor log line (with
   the editor's own timestamp, `at`) as JSON lines. In each process+room it reads a global live
-  (`--global chapter`). The probe never reconnects on its own.
+  (`--global chapter`). The probe never reconnects on its own. It launches the editor through
+  `editor/scripts/studio-automation.cjs`: on stop it closes without the unsaved-changes prompt
+  (`--test-discard-unsaved-on-close`), and a close that takes over 10 s kills the editor and
+  logs `probe-error` instead of waiting for someone to click a dialog.
 - Installed bridge: the existing `mods/aurie/RunnerEditor.dll` (TCP relay build, 2026-11-06).
   Nothing in the install was replaced.
 - Backup and restore: before the run the save folder (`…/compatdata/1671210/pfx/…/AppData/Local/DELTARUNE`),

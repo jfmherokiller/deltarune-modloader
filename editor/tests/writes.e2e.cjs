@@ -4,13 +4,9 @@
 // launched. Live application on VM and YYC is verified separately (LIVE_INSPECTOR_PLAN.md).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs/promises');
-const os = require('node:os');
-const path = require('node:path');
 const net = require('node:net');
-const { _electron: electron } = require('playwright');
 const { listenChannel } = require('./transport-fixture.cjs');
-const { electronPath } = require('../scripts/electron-path.cjs');
+const { launchStudio, settle } = require('../scripts/studio-automation.cjs');
 const NONCE = 'fedcba9876543210fedcba9876543210';
 
 // One fake runner: values live here, and the mutate endpoint enforces the same guards the
@@ -72,10 +68,9 @@ async function syntheticRunner(pid = process.pid) {
   return { pid, state, stopTelemetry: () => stop(telemetry), async close() { for (const s of state.sockets) s.destroy(); await Promise.all(servers.map(stop)); } };
 }
 async function launchUi() {
-  const profile = await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), 'runner-writes-ui-'));
-  const app = await electron.launch({ executablePath: await electronPath(), args: [path.resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
-  const page = await app.firstWindow(); await page.waitForLoadState('load'); page.setDefaultTimeout(8000);
-  return { app, page, async close() { await app.close(); await fs.rm(profile, { recursive: true, force: true }); } };
+  const ui = await launchStudio({ profile: 'runner-writes-ui-' });
+  ui.page.setDefaultTimeout(8000);
+  return ui;
 }
 const valueCell = (page, name) => page.locator('#runtime-fields tbody tr').filter({ has: page.locator('td:first-child', { hasText: new RegExp(`^${name}$`) }) }).locator('td:last-child');
 
@@ -176,5 +171,5 @@ test('scalar edits: explicit enable, Enter applies with readback, Escape discard
     await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
     assert.equal(await page.locator('#runtime-write-badge').innerText(), 'Read-only');
     assert.equal(await page.locator('#runtime-history').isVisible(), false);
-  } finally { if (ui) await ui.close(); await runner.close(); }
+  } finally { await settle(ui?.close, runner.close); }
 });

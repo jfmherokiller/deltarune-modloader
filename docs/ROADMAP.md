@@ -719,6 +719,14 @@ Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df76
     wineserver's Unix PID/start time, so exited games and different prefixes can collide; obtain
     the actual game-process identity or preserve a collision-proof scoped registry entry. While
     writes are enabled, ensure every Runtime Explorer label consistently says so.
+66. ~~**[test] S: Runner Studio tests close without a person.**~~ **Done (2026-12-19,
+    t_64382c2d):** a ROADMAP 16 script-editing test left a dirty buffer and waited on the
+    native *Discard and close* prompt until the owner clicked it. Automated launches (UI tests,
+    `live-probe.cjs`, `tests/live/`) now go through `editor/scripts/studio-automation.cjs`:
+    `--test-discard-unsaved-on-close` (honoured only with an automation debugging port,
+    `editor/lib/close-guard.cjs`), a 10 s bounded close that kills and fails, and cleanup that
+    survives failures. E2E covers a dirty GML buffer after Apply live closing without a prompt
+    and a normal launch still prompting (dialog stubbed).
 
 ## What goes upstream (proposed policy)
 
