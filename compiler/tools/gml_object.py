@@ -6,11 +6,12 @@ plus a relocation table. The runtime linker (modloader/include/gmlo_link.hpp) re
 it against the running game; this module reads the same format and links it offline, so the two
 can be compared (compiler/tests/test_gml_object.py). Format, one record per line:
 
-    GMLO 1
+    GMLO 1                               (GMLO 2 when the object has child records)
     name gml_GlobalScript_foo
     locals 2
     args 0
     local <name>                         (informational)
+    child <offset> <locals> <args> <constructor 0|1> <gml_Script_name>
     code <hex word> <hex word> ...       (little-endian u32 words)
     reloc <offset> var <inst type> <name>
     reloc <offset> func <name>
@@ -22,6 +23,10 @@ can be compared (compiler/tests/test_gml_object.py). Format, one record per line
     func    id                           built-in routine index or 100000 + script index
     string  index in the runner's string table (STRG; new strings are appended)
 
+A child is a function the snippet declares (`function`, constructor, static/anonymous method). It
+shares the parent's buffer and is entered at byte <offset>. The linker appends one runner script
+per child, and func relocations naming a child resolve to 100000 + that script's index.
+
 CLI:
     gml_object.py dump <file.gmlo>                  disassembly-free summary + relocations
     gml_object.py ids <file.gmlo> <linked.bin>      ids the runtime linker wrote, per name
@@ -30,7 +35,7 @@ import os, struct, sys
 from dataclasses import dataclass, field
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bytecode_fixup import ID_MASK, REF_TYPE_MASK, Reloc, apply_fixup  # noqa: E402
+from bytecode_fixup import ID_MASK, REF_TYPE_MASK, Reloc, apply_fixup, is_pushref  # noqa: E402
 
 
 @dataclass
@@ -41,6 +46,16 @@ class GmlObject:
     local_names: list = field(default_factory=list)
     code: bytes = b""
     relocs: list = field(default_factory=list)      # bytecode_fixup.Reloc, kind "var" | "func" | "string"
+    children: list = field(default_factory=list)    # Child
+
+
+@dataclass
+class Child:
+    name: str
+    offset: int          # byte offset of the child's entry in the parent's code
+    locals: int = 0
+    args: int = 0
+    constructor: bool = False
 
 
 def _unescape(s):
@@ -57,8 +72,8 @@ def _unescape(s):
 
 def parse(text):
     obj, lines = GmlObject(), text.split("\n")
-    if not lines or lines[0].rstrip("\r") != "GMLO 1":
-        raise ValueError("not a GMLO 1 object")
+    if not lines or lines[0].rstrip("\r") not in ("GMLO 1", "GMLO 2"):
+        raise ValueError("not a GMLO 1/2 object")
     ended = False
     for line in lines[1:]:
         line = line[:-1] if line.endswith("\r") else line
@@ -71,6 +86,9 @@ def parse(text):
             setattr(obj, key, int(rest))
         elif key == "local":
             obj.local_names.append(rest)
+        elif key == "child":
+            offset, nlocals, nargs, ctor, name = rest.split(" ", 4)
+            obj.children.append(Child(name, int(offset), int(nlocals), int(nargs), ctor == "1"))
         elif key == "code":
             obj.code = b"".join(struct.pack("<I", int(w, 16)) for w in rest.split())
         elif key == "reloc":
@@ -92,6 +110,11 @@ def parse(text):
     for r in obj.relocs:
         if r.offset % 4 or r.offset + 8 > len(obj.code):
             raise ValueError(f"relocation outside the code: {r.offset}")
+    for c in obj.children:
+        if c.offset % 4 or not 0 <= c.offset < len(obj.code):
+            raise ValueError(f"child outside the code: {c.name} at {c.offset}")
+    if obj.children and lines[0].rstrip("\r") != "GMLO 2":
+        raise ValueError("child records need GMLO 2")
     return obj
 
 
@@ -122,6 +145,8 @@ def runtime_ids(obj, linked):
             if (after & REF_TYPE_MASK) != (before & REF_TYPE_MASK):
                 raise ValueError(f"{obj.name}@{r.offset}: reference type changed")
             value = after & ID_MASK
+        elif r.kind == "func" and is_pushref(struct.unpack_from("<I", obj.code, r.offset)[0]):
+            value = after & 0x00FFFFFF
         else:
             value = after
         key = (r.kind, r.name)
@@ -134,6 +159,8 @@ def main(argv):
     if len(argv) >= 3 and argv[1] == "dump":
         obj = load(argv[2])
         print(f"{obj.name}: {len(obj.code)} bytes, locals {obj.locals}, args {obj.args}")
+        for c in obj.children:
+            print(f"  child {c.name} at {c.offset}, locals {c.locals}, args {c.args}" + (", constructor" if c.constructor else ""))
         for r in obj.relocs:
             print(f"  {r.offset:5d} {r.kind:6s} {r.name!r}" + (f" (inst {r.inst_type})" if r.kind == "var" else ""))
         return 0

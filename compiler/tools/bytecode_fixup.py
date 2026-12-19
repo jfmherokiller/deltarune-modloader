@@ -81,6 +81,12 @@ class Resolver:
         return Resolver(builtin_vars, builtin_funcs, user_variable_slots(d), script_indices(d))
 
 
+def is_pushref(first_word):
+    """`pushref` (extended opcode -11 = 0xFFF5 under opcode 0xFF, GMS 2024+): a function
+    reference whose operand is (asset type << 24) | function id."""
+    return (first_word >> 24) == 0xFF and (first_word & 0xFFFF) == 0xFFF5
+
+
 def apply_fixup(code, relocs, resolver):
     """Return `code` with every relocation's operand word replaced by its runtime id."""
     out = bytearray(code)
@@ -90,7 +96,11 @@ def apply_fixup(code, relocs, resolver):
         if r.kind == "var":
             word = (word & REF_TYPE_MASK) | (resolver.var_id(r.name) & ID_MASK)
         elif r.kind == "func":
-            word = resolver.func_id(r.name) & 0xFFFFFFFF
+            first = struct.unpack_from("<I", out, r.offset)[0]
+            if is_pushref(first):   # pushref keeps its asset type in the top byte (2024.4+: script = 5)
+                word = (word & 0xFF000000) | (resolver.func_id(r.name) & 0x00FFFFFF)
+            else:
+                word = resolver.func_id(r.name) & 0xFFFFFFFF
         else:
             raise ValueError(f"unknown relocation kind {r.kind!r}")
         struct.pack_into("<I", out, at, word)

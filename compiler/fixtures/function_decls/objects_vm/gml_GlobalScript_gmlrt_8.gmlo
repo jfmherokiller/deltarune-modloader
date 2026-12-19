@@ -1,0 +1,27 @@
+GMLO 2
+name gml_GlobalScript_gmlrt_8
+locals 3
+args 0
+local arguments
+local r
+local _e
+child 4 0 1 0 gml_Script_rt_throw
+code b6000006 c005fff1 a0000000 d9020001 00000000 9d020000 c0020000 00000000 07520000 840fffff 07520000 d9020002 00000000 86050000 840ffffa 45550000 80000000 9e050000 c0060000 000004aa 4565fff9 a0000000 c0020000 000000cc 07520000 c0020000 00000098 07520000 d9020002 00000000 9e050000 c0060000 000004ab 07560000 d9020001 00000000 9e050000 b600000e 4555fff9 a0000000 d9020000 00000000 9e050000 c105fff9 a0000000 4555fff9 a0000000 d9020000 00000000 9e050000 b6000004 d9020000 00000000 9e050000 c105fff9 a0000000 9c050000
+reloc 4 var -6 argument0
+reloc 12 func @@throw@@
+reloc 24 func gml_Script_rt_throw
+reloc 44 func method
+reloc 60 var -1 rt_throw
+reloc 72 string none
+reloc 80 var -7 r
+reloc 112 func @@try_hook@@
+reloc 124 string boom
+reloc 136 func gml_Script_rt_throw
+reloc 152 var -7 _e
+reloc 160 func @@try_unhook@@
+reloc 172 var -7 _e
+reloc 180 var -7 r
+reloc 188 func @@finish_catch@@
+reloc 204 func @@try_unhook@@
+reloc 216 var -7 r
+end

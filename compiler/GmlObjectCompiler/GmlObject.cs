@@ -2,7 +2,8 @@
 // UndertaleModLib writes it, except that every reference operand is left unresolved and listed in
 // a relocation table instead of a data.win reference chain:
 //   var    operand word keeps the reference-type bits (0xF8000000); the linker ORs in the id
-//   func   operand word is 0; the linker writes the whole id
+//   func   operand word is 0, and the linker writes the whole id; for pushref (GMS 2024+) the word
+//          keeps the asset type in its top byte and the linker writes the id into the low 24 bits
 //   string operand word is the compile-time STRG index; the linker writes the runtime string index
 // The runner-side rules are in compiler/RUNTIME_COMPILER.md ("Load-time operand fixup" and
 // "YYC: running linked bytecode"); compiler/tools/gml_object.py reads the same format.
@@ -22,6 +23,10 @@ namespace GmlObjectCompiler;
 
 public sealed record Reloc(int Offset, string Kind, string Name, int InstType = 0);
 
+/// <summary>A function declared in the snippet (<c>function</c>, constructor, or a <c>static</c>/anonymous
+/// method): a child code entry inside the parent's buffer, entered at byte <paramref name="Offset"/>.</summary>
+public sealed record Child(string Name, int Offset, uint Locals, uint Args, bool Constructor);
+
 public sealed class GmlObject
 {
     public string Name;
@@ -29,6 +34,7 @@ public sealed class GmlObject
     public byte[] Code;
     public List<Reloc> Relocs = new();
     public List<string> LocalNames = new();
+    public List<Child> Children = new();
 
     static string Escape(string s) => s.Replace("\\", "\\\\").Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t");
 
@@ -36,9 +42,12 @@ public sealed class GmlObject
     public string ToText()
     {
         var sb = new StringBuilder();
-        sb.Append("GMLO 1\n");
+        // Version 2 only adds "child" records. Objects without children stay version 1, so older
+        // linkers keep accepting them and reject (instead of mislinking) objects that need children.
+        sb.Append(Children.Count > 0 ? "GMLO 2\n" : "GMLO 1\n");
         sb.Append($"name {Name}\nlocals {Locals}\nargs {Args}\n");
         foreach (var l in LocalNames) sb.Append($"local {l}\n");
+        foreach (var c in Children) sb.Append($"child {c.Offset} {c.Locals} {c.Args} {(c.Constructor ? 1 : 0)} {c.Name}\n");
         sb.Append("code");
         for (int i = 0; i < Code.Length; i += 4) sb.Append($" {BitConverter.ToUInt32(Code, i):x8}");
         sb.Append('\n');
@@ -123,10 +132,18 @@ public static class ObjectCompiler
         var result = group.Import(false);
         if (!result.Successful) throw new InvalidDataException("compile failed: " + result.PrintAllErrors(false));
         var code = data.Code.ByName(name);
-        if (code.ChildEntries.Count > 0)
-            throw new NotSupportedException($"{name}: function declarations create child entries ({code.ChildEntries.Count}); not supported in objects yet");
 
         var obj = new GmlObject { Name = name, Locals = code.LocalsCount, Args = code.ArgumentsCount };
+        // Function declarations become child entries that share this buffer (a child's Offset is a
+        // byte offset into it). The linker gives each child a runner script, and push.i/call.i
+        // relocations to the child's gml_Script_* name resolve to that script's id. Constructors are
+        // flagged on the SCPT entry (UndertaleScript.IsConstructor); the runner turns that into the
+        // method's constructor bit, which `new` checks.
+        foreach (var child in code.ChildEntries)
+        {
+            bool ctor = data.Scripts.Any(s => s?.Code == child && s.IsConstructor);
+            obj.Children.Add(new Child(child.Name.Content, (int)child.Offset, child.LocalsCount, child.ArgumentsCount, ctor));
+        }
         var locals = data.CodeLocals?.ByName(name);
         if (locals != null) obj.LocalNames.AddRange(locals.Locals.Select(l => l.Name.Content));
 
@@ -142,12 +159,14 @@ public static class ObjectCompiler
     static void EncodeInstructions(UndertaleData data, UndertaleCode code, GmlObject obj)
     {
         using var ms = new MemoryStream();
+        var starts = new HashSet<int>();
         using (var w = new UndertaleWriter(ms))
         {
             WriterData.SetValue(w, data);
             foreach (var instr in code.Instructions)
             {
                 int at = (int)ms.Position;
+                starts.Add(at);
                 instr.Serialize(w);
                 w.Flush();
                 int operand = at + 4;
@@ -159,7 +178,9 @@ public static class ObjectCompiler
                 else if (instr.ValueFunction is UndertaleFunction f)
                 {
                     obj.Relocs.Add(new Reloc(at, "func", f.Name.Content));
-                    Patch(ms, operand, 0);
+                    // pushref (GMS 2024+) keeps the asset type in the operand's top byte; the
+                    // linker fills the low 24 bits. Every other function operand gets the whole id.
+                    Patch(ms, operand, IsPushRef(ReadU32(ms, at)) ? ReadU32(ms, operand) & 0xFF000000u : 0);
                 }
                 else if (instr.ValueString?.Resource is UndertaleString s)
                     obj.Relocs.Add(new Reloc(at, "string", s.Content));
@@ -167,8 +188,13 @@ public static class ObjectCompiler
             }
         }
         obj.Code = ms.ToArray();
+        foreach (var c in obj.Children)
+            if (!starts.Contains(c.Offset))
+                throw new InvalidDataException($"{obj.Name}: child {c.Name} offset {c.Offset} is not an instruction start");
     }
 
     static uint ReadU32(MemoryStream ms, int at) => BitConverter.ToUInt32(ms.GetBuffer(), at);
+    /// <summary>pushref: extended opcode -11 (0xFFF5) under opcode 0xFF.</summary>
+    static bool IsPushRef(uint firstWord) => firstWord >> 24 == 0xFF && (firstWord & 0xFFFF) == 0xFFF5;
     static void Patch(MemoryStream ms, int at, uint value) => BitConverter.TryWriteBytes(ms.GetBuffer().AsSpan(at, 4), value);
 }

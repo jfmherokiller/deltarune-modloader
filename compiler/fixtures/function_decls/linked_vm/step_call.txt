@@ -1,0 +1,3 @@
+name gml_GlobalScript_gmlrt_0
+lowered 0
+child 100237 4 gml_Script_rt_p

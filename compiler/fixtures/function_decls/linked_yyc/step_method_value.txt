@@ -1,0 +1,3 @@
+name gml_GlobalScript_gmlrt_1
+lowered 0
+child 105691 4 gml_Script_rt_q

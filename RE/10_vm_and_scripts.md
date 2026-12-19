@@ -591,6 +591,50 @@ lookup that tries the bare name first gets the file's script and its hooks never
 `get_version`, the `rp_probe` fixture) have only the `gml_Script_` entry, which is why the
 launcher tests did not show this.
 
+## Script table: layout, CScript, adding scripts at run time (2026-12-19)
+
+Static pass on `DELTARUNE.exe` (2023.6) and `DwarfEatsMountain.exe` (2024.14, IDB
+`Dwarf.Eats.Mountain.v1.1.0/ida/`), used by `gmlo::RunnerScripts` (`modloader/include/gmlo_link.hpp`,
+ROADMAP 43) to append scripts for functions declared in runtime GML.
+
+**Arrays** (`Script_Main.cpp`, filled by `LoadGameData_ProcessChunk_SCPT`, `0x1400BADA0`; freed by
+`Script_Free`, `0x1400BA670`, which `WinMain`'s shutdown path calls):
+
+| | DELTARUNE (2023.6) | Dwarf Eats Mountain (2024.14) |
+|---|---|---|
+| names | `0x1406AAE50` `char**` (each `strdup`'d with MemoryManager) | `0x141B77AA8` `std::vector<std::string>` (MSVC, 32-byte strings) + a name → index map at `0x141B77AC0` |
+| count (bound of every `Script_GetById`) | `0x1406AAE58` | `0x141B77A80` |
+| scripts length (= count) | `0x1406AAE60` | `0x141B77A98` |
+| `CScript**` | `0x1406AAE68` (`g_ScriptCodeTable`) | `0x141B77AA0` |
+
+Relative to the `CScript**` slot: 2023 has names at `-0x18`, count at `-0x10` and length at `-0x08`.
+2024 has count at `-0x20`, length at `-0x08` and the names vector at `+0x08`. The 2024 runner reads
+`names[i]` under the same count bound (`Script_GetName`, `0x140F924A0`; the by-name lookup
+`0x140F923A0` scans from the end), so an appended script needs a name entry too.
+
+**`CScript`** (0x38 bytes, constructor `0x1400BA1B0`, vtable with one entry, the destructor
+`0x1400BA230`, which deletes `m_Code` through its vtable): `+0x08 m_Code`, `+0x10 m_Functions`
+(YYC), `+0x18 m_StaticObject`, `+0x20 m_CompiledIndex` (the SCPT code id; bit 31 = constructor),
+`+0x28 m_Name`, `+0x30 m_Offset`. On VM, `Script_Prepare` (`0x1400BA370`) builds `m_Code` as a new
+`CCode` from the code index (`CCode_Construct(cc, index, 0)`). That `CCode` gets `+0x9C` = the CODE
+entry's offset (bytes; a child points at its parent's bytecode), `+0xA0` locals, `+0xA4` arguments
+& 0x1FFF, and `+0xA8` = `(index & 0x80000000) | (args word >> 13)`.
+
+**Who reads what.**
+- `method()` (`gml_method`, `0x14017EFC0`; DEM `0x140F2BC50`) takes the static struct from
+  `CScript+0x18`, else from `m_Code+0xB0`, else creates one. It ORs `(m_CompiledIndex >> 29) & 4`
+  into the method's flags, and `new` (`@@NewGMLObject@@`, `0x140007BA0`; DEM `0x140F16ED0`)
+  requires that bit ("target function for 'new' must be a constructor").
+- The method keeps the `CScript` at `+0x88`/`+0x80` (2023/2024). `callv`/`DoCall` then run its
+  `m_Code` through `VM_PushFrame`, so a script with a bytecode `m_Code` runs on YYC too.
+- `call.i` of such a script works on YYC as well: only the game's compiled scripts need lowering.
+- 2024 `new` with a VM constructor (DEM `0x140F15380`) creates the Locals object from a global
+  count (the VARI max locals, 0 on YYC). It frees it afterwards unless `CCode+0xA8` bit 0 or 1 is
+  set, so on YYC it frees null and faults at `0x140EDA65A`.
+- 2024 `pushref` (extended opcode `0xFFF5`) operands are `(asset type << 24) | id`, script type 5.
+  `DoCall` accepts a reference whose type word is `0x1000005` and whose value is a script id
+  (`>= 100000`).
+
 ## Not yet done / next steps
 - A real mod-loader would need to *load new bytecode from a loose file* rather than
   only redirecting between already-compiled in-`data.win` scripts — this test proves

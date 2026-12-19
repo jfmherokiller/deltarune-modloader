@@ -1,0 +1,33 @@
+[04:36:50.252 pid 32] [FunctionDeclProbe] gmlrt::Init: AURIE_SUCCESS, created the runtime
+[04:36:50.693 pid 32] [FunctionDeclProbe] runtime created by this plugin; compiler: context YYC (440 ms)
+[04:36:50.722 pid 32] [FunctionDeclProbe] YYC runner
+[04:36:50.722 pid 32] [FunctionDeclProbe] script table: 5690 scripts before
+[04:36:50.722 pid 32] [FunctionDeclProbe] running step call
+[04:36:50.758 pid 32] [FunctionDeclProbe] check PASS: step call - 2 (want 2)
+[04:36:50.758 pid 32] [FunctionDeclProbe] running step method value
+[04:36:50.765 pid 32] [FunctionDeclProbe] check PASS: step method value - 8 (want 8)
+[04:36:50.765 pid 32] [FunctionDeclProbe] running step constructor
+[04:36:50.771 pid 32] [FunctionDeclProbe] check PASS: step constructor - 5 (want 5)
+[04:36:50.771 pid 32] [FunctionDeclProbe] running step static
+[04:36:50.777 pid 32] [FunctionDeclProbe] check PASS: step static - 12 (want 12)
+[04:36:50.777 pid 32] [FunctionDeclProbe] running step struct method
+[04:36:50.783 pid 32] [FunctionDeclProbe] check PASS: step struct method - 10 (want 10)
+[04:36:50.790 pid 32] [FunctionDeclProbe] check PASS: declare run 1 - 725|2|3|10|5|2 (want 725|2|3|10|5|2)
+[04:36:50.790 pid 32] [FunctionDeclProbe] check PASS: declare: a script per declared function - 6 children
+[04:36:50.790 pid 32] [FunctionDeclProbe] check PASS: script table grew by the children - 5696 -> 5702
+[04:36:50.790 pid 32] [FunctionDeclProbe] check PASS: script 105696 - gml_Script_rt_add -> gml_Script_rt_add, m_Code = child CCode
+[04:36:50.790 pid 32] [FunctionDeclProbe] check PASS: script 105697 - gml_Script_rt_counter -> gml_Script_rt_counter, m_Code = child CCode
+[04:36:50.790 pid 32] [FunctionDeclProbe] check PASS: script 105698 - gml_Script_RtVec -> gml_Script_RtVec, m_Code = child CCode
+[04:36:50.790 pid 32] [FunctionDeclProbe] check PASS: script 105699 - gml_Script_len2@anon@0@RtVec@gmlrt_5 -> gml_Script_len2@anon@0@RtVec@gmlrt_5, m_Code = child CCode
+[04:36:50.790 pid 32] [FunctionDeclProbe] check PASS: script 105700 - gml_Script____struct___1 -> gml_Script____struct___1, m_Code = child CCode
+[04:36:50.790 pid 32] [FunctionDeclProbe] check PASS: script 105701 - gml_Script_anon@1@___struct___1@gmlrt_5 -> gml_Script_anon@1@___struct___1@gmlrt_5, m_Code = child CCode
+[04:36:50.791 pid 32] [FunctionDeclProbe] check PASS: declare: runs 2..50 gave the expected results from the first link
+[04:36:50.791 pid 32] [FunctionDeclProbe] check PASS: repeat runs added no scripts - 5702
+[04:36:50.796 pid 32] [FunctionDeclProbe] check PASS: caller uses rt_add + RtVec declared earlier - 14005
+[04:36:50.802 pid 32] [FunctionDeclProbe] check PASS: redeclared rt_add - 6
+[04:36:50.802 pid 32] [FunctionDeclProbe] check PASS: script 105702 - gml_Script_rt_add -> gml_Script_rt_add, m_Code = child CCode
+[04:36:50.802 pid 32] [FunctionDeclProbe] check PASS: caller relinked to the newest rt_add - 6005 (new link)
+[04:36:50.807 pid 32] [FunctionDeclProbe] check PASS: exception from a declared function caught by the snippet - boom
+[04:36:50.807 pid 32] [FunctionDeclProbe] script table: 5704 scripts after
+[04:36:50.807 pid 32] [FunctionDeclProbe] probe done: 21 checks, 0 failure(s)
+[04:36:50.807 pid 32] [FunctionDeclProbe] calling game_end

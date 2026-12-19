@@ -48,9 +48,10 @@ ExecuteCodeObject".
 | `source/ClrHost.{hpp,cpp}` | in-process hostfxr host for the self-contained compiler (Windows and Linux) |
 | `tests/GmlRuntimeProbe.cpp` | test plugin: a second user next to RunnerCompiler (below) |
 | `tests/LiveReplaceProbe.cpp`, `tests/LiveProbe/` | test plugin and VM fixture loose mod for live replacement (below) |
+| `tests/FunctionDeclProbe.cpp` | test plugin for functions declared in runtime GML (below) |
 | `tests/logs/` | logs of the live-replacement runs |
 | `tests/clrhost-test.cpp` | host test: start the compiler runtime outside the game and call its exports |
-| `build.sh`, `build.bat` | build `build/GmlRuntimeProbe.dll`, `build/LiveReplaceProbe.dll` (and `clrhost-test`) |
+| `build.sh`, `build.bat` | build `build/GmlRuntimeProbe.dll`, `build/LiveReplaceProbe.dll`, `build/FunctionDeclProbe.dll` (and `clrhost-test`) |
 
 `GmlRuntime.cpp` includes `script_hooks.hpp`, so a user's include path needs
 `modloader/yyc_interop/include` as well (`build_yytk_plugin.sh` has it).
@@ -94,6 +95,25 @@ GmlRuntime user (the installed `RunnerCompiler.dll` predated ROADMAP 46 and was 
 
 Restore everything afterwards and diff against the manifest; the stacking check writes a warning
 to `mods/data/GmScriptHooks/logs/`.
+
+## Function declaration test
+
+`FunctionDeclProbe.dll` (one DLL for VM and YYC, ROADMAP 43) runs its plan after 300 object
+events: one snippet per construct (call, method value, constructor, static, struct method), a
+snippet declaring functions run 50 times, a second snippet calling them, a redeclaration, and an
+exception thrown in a declared function. The plan and results are in
+`compiler/RUNTIME_COMPILER.md`, "Function declarations". It logs to `<game>/gmlrt_functions.log`
+(`probe done: 21 checks, 0 failure(s)`) and writes each linked object's bytes and child script
+ids to `<game>/gmlrt_functions/` (the fixtures in `compiler/fixtures/function_decls`). Set
+`GMLRT_PROBE_END=1` in the game's environment to make it call `game_end` afterwards, which tests
+the runner's shutdown over the grown script table: the process must exit on its own.
+
+Install, after backing up the install (md5 manifest), `mods/`, the root logs and (DELTARUNE) the
+save folder: the fork YYToolkit and `FunctionDeclProbe.dll` in `mods/aurie` as the only
+GmlRuntime user, and the current compiler (`compiler/build/win-x64`) in `mods/tools/compiler`.
+Run the DELTARUNE launcher under Proton (`GMLRT_PROBE_END=1 scripts/dr_game.sh start`) or Dwarf
+Eats Mountain under Wine with a private prefix. The game rewrites the root `aurie.log` on every
+launch, so back it up too.
 
 ## Shared-runtime test
 

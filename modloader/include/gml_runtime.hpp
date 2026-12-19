@@ -47,8 +47,8 @@
 //     runner's CCode list.
 //   - Several live replacements of one target stack: the newest runs; reverting any of them
 //     leaves the newest remaining one (or the original) in place.
-//   - The source is a function/event body: function declarations need ROADMAP 43, names known
-//     only to the live game need ROADMAP 44.
+//   - The source is a function/event body; it may declare functions (each becomes a new runner
+//     script, gmlo_link.hpp RunnerScripts). Names known only to the live game need ROADMAP 44.
 //
 // Threads: Compile/Load/Run/CompileAndRun/Ready and the live calls on the game thread only (a
 // YYTK callback; they touch the runner). Init, StartCompiler, CompilerState, CompileObject and

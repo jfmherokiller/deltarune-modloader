@@ -1,0 +1,8 @@
+name gml_GlobalScript_gmlrt_5
+lowered 0
+child 105696 4 gml_Script_rt_add
+child 105697 80 gml_Script_rt_counter
+child 105698 192 gml_Script_RtVec
+child 105699 216 gml_Script_len2@anon@0@RtVec@gmlrt_5
+child 105700 492 gml_Script____struct___1
+child 105701 516 gml_Script_anon@1@___struct___1@gmlrt_5

@@ -1,0 +1,101 @@
+GMLO 2
+name gml_GlobalScript_gmlrt_5
+locals 7
+args 0
+local arguments
+local v
+local w
+local f
+local s
+local se
+local _e
+child 4 0 2 0 gml_Script_rt_add
+child 80 0 0 0 gml_Script_rt_counter
+child 192 0 2 1 gml_Script_RtVec
+child 216 0 0 0 gml_Script_len2@anon@0@RtVec@gmlrt_5
+child 492 0 0 1 gml_Script____struct___1
+child 516 0 0 0 gml_Script_anon@1@___struct___1@gmlrt_5
+code b6000008 c005fff1 a0000000 c005fff1 a0000000 0c550000 9c050000 9d020000 c0020000 00000000 07520000 840fffff 07520000 d9020002 00000000 86050000 4555ffff a0000000 9e050000 b6000011 ff0ffffa b7000005 ff0ffff9 840f0000 4525fff0 a0000000 c005fff0 a0000000 840f0001 0c520000 4555fff0 a0000000 c005fff0 a0000000 9c050000 9d020000 c0020000 00000000 07520000 840fffff 07520000 d9020002 00000000 86050000 4555ffff a0000000 9e050000 b6000026 d9020000 00000000 ff0ffffa b7000019 ff0ffff9 b600000e c005fffa a0000000 c005fffa a0000000 08550000 c005fffa a0000000 c005fffa a0000000 08550000 0c550000 9c050000 9d020000 c0020000 00000000 07520000 840ffff0 07520000 d9020002 00000000 4555fff0 a0000000 c005fff1 a0000000 4555fffa a0000000 c005fff1 a0000000 4555fffa a0000000 9d020000 c0020000 00000000 07520000 d9020000 00000000 d9020002 00000000 86050000 4555ffff a0000000 9e050000 840f0004 07520000 840f0003 07520000 c0020000 00000000 07520000 d9020003 00000000 4555fff9 a0000000 840f0001 07520000 840f0001 07520000 c0020000 00000000 07520000 d9020003 00000000 4555fff9 a0000000 ff02fff5 05000000 4555fff9 a0000000 b6000017 d9020000 00000000 840f0005 4525ffff a0000000 b6000007 c005fffa a0000000 840f0002 08520000 9c050000 9d020000 c0020000 00000000 07520000 840fffff 07520000 d9020002 00000000 4555ffff a0000000 9d020000 c0020000 00000000 07520000 d9020000 00000000 d9020002 00000000 86050000 4555fffb a0000000 d9020001 00000000 4555fff9 a0000000 d9020000 00000000 9e050000 d9020000 00000000 9e050000 840fffff 4525fff9 a0000000 c0020000 00000320 07520000 c0020000 000002f0 07520000 d9020002 00000000 9e050000 840f0003 07520000 840f0002 07520000 ff02fff5 05000000 d9020003 00000000 4555fff9 a0000000 b600000d 4555fff9 a0000000 d9020000 00000000 9e050000 840ffffe 4525fff9 a0000000 d9020000 00000000 9e050000 b6000004 d9020000 00000000 9e050000 840f0005 07520000 840f0002 07520000 d9020002 00000000 840f0064 08520000 c105fff9 a0000000 86058800 86050000 c005fff7 a0000000 99050000 0c550000 d9020001 00000000 c0060000 000001cd 0c560000 840f0001 07520000 840f0001 07520000 d9020000 00000000 c105fff9 a0000000 99050002 d9020001 00000000 0c550000 c0060000 000001cd 0c560000 d9020000 00000000 d9020001 00000000 0c550000 c0060000 000001cd 0c560000 c105fff9 a0000000 86058800 86050000 c005fff7 a0000000 99050000 d9020001 00000000 0c550000 c0060000 000001cd 0c560000 c105fff9 a0000000 d9020001 00000000 0c550000 c0060000 000001cd 0c560000 c105fff9 a0000000 86058800 86050000 c005fff7 a0000000 99050000 d9020001 00000000 0c550000 9c050000
+reloc 4 var -6 argument0
+reloc 12 var -6 argument1
+reloc 32 func gml_Script_rt_add
+reloc 52 func method
+reloc 64 var -1 rt_add
+reloc 96 var -16 n
+reloc 104 var -16 n
+reloc 120 var -16 n
+reloc 128 var -16 n
+reloc 144 func gml_Script_rt_counter
+reloc 164 func method
+reloc 176 var -1 rt_counter
+reloc 192 func @@SetStatic@@
+reloc 216 var -1 x
+reloc 224 var -1 x
+reloc 236 var -1 y
+reloc 244 var -1 y
+reloc 268 func gml_Script_len2@anon@0@RtVec@gmlrt_5
+reloc 288 func method
+reloc 296 var -16 len2
+reloc 304 var -6 argument0
+reloc 312 var -1 x
+reloc 320 var -6 argument1
+reloc 328 var -1 y
+reloc 340 func gml_Script_RtVec
+reloc 352 func @@NullObject@@
+reloc 360 func method
+reloc 372 var -1 RtVec
+reloc 400 func gml_Script_RtVec
+reloc 412 func @@NewGMLObject@@
+reloc 420 var -7 v
+reloc 444 func gml_Script_RtVec
+reloc 456 func @@NewGMLObject@@
+reloc 464 var -7 w
+reloc 472 func gml_Script_rt_add
+reloc 480 var -7 f
+reloc 492 func @@SetStatic@@
+reloc 504 var -1 k
+reloc 516 var -1 k
+reloc 540 func gml_Script_anon@1@___struct___1@gmlrt_5
+reloc 560 func method
+reloc 568 var -1 get
+reloc 580 func gml_Script____struct___1
+reloc 592 func @@NullObject@@
+reloc 600 func method
+reloc 612 var -5 ___struct___1
+reloc 620 func @@NewGMLObject@@
+reloc 628 var -7 s
+reloc 636 func gml_Script_rt_counter
+reloc 648 func gml_Script_rt_counter
+reloc 664 var -7 se
+reloc 696 func @@try_hook@@
+reloc 724 func gml_Script_rt_add
+reloc 732 func script_execute
+reloc 740 var -7 se
+reloc 752 var -7 _e
+reloc 760 func @@try_unhook@@
+reloc 776 var -7 se
+reloc 784 func @@finish_catch@@
+reloc 800 func @@try_unhook@@
+reloc 828 func gml_Script_rt_add
+reloc 844 var -7 v
+reloc 860 var -1 len2
+reloc 876 func string
+reloc 884 string |
+reloc 912 func @@This@@
+reloc 920 var -7 f
+reloc 932 func string
+reloc 944 string |
+reloc 956 func gml_Script_rt_counter
+reloc 964 func string
+reloc 976 string |
+reloc 988 var -7 s
+reloc 1004 var -1 get
+reloc 1016 func string
+reloc 1028 string |
+reloc 1040 var -7 se
+reloc 1048 func string
+reloc 1060 string |
+reloc 1072 var -7 w
+reloc 1088 var -1 len2
+reloc 1100 func string
+end

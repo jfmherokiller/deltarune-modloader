@@ -1,0 +1,35 @@
+GMLO 2
+name gml_GlobalScript_gmlrt_3
+locals 3
+args 0
+local arguments
+local $$$$temp$$$$
+local _e
+child 4 0 0 0 gml_Script_rt_s
+code b6000011 ff0ffffa b7000005 ff0ffff9 840f0000 4525fff0 a0000000 c005fff0 a0000000 840f0001 0c520000 4555fff0 a0000000 c005fff0 a0000000 9c050000 9d020000 c0020000 00000000 07520000 840fffff 07520000 d9020002 00000000 86050000 4555ffff a0000000 9e050000 c0020000 00000140 07520000 c0020000 000000d8 07520000 d9020002 00000000 9e050000 d9020000 00000000 840f000a 08520000 d9020000 00000000 0c550000 d9020001 00000000 4555fff9 a0000000 d9020000 00000000 c005fff9 a0000000 9c050000 b600001b 4555fff9 a0000000 d9020000 00000000 9e050000 c0060000 00003b03 c105fff9 a0000000 840ffff7 c0050000 80000000 d9020001 00000000 0c650000 4555fff9 a0000000 d9020000 00000000 c005fff9 a0000000 9c050000 d9020000 00000000 9e050000 b6000004 d9020000 00000000 9e050000
+reloc 20 var -16 n
+reloc 28 var -16 n
+reloc 44 var -16 n
+reloc 52 var -16 n
+reloc 68 func gml_Script_rt_s
+reloc 88 func method
+reloc 100 var -1 rt_s
+reloc 136 func @@try_hook@@
+reloc 148 func gml_Script_rt_s
+reloc 164 func gml_Script_rt_s
+reloc 176 func string
+reloc 184 var -7 $$$$temp$$$$
+reloc 192 func @@try_unhook@@
+reloc 200 var -7 $$$$temp$$$$
+reloc 216 var -7 _e
+reloc 224 func @@try_unhook@@
+reloc 236 string ERR 
+reloc 244 var -7 _e
+reloc 256 var -1 message
+reloc 264 func string
+reloc 276 var -7 $$$$temp$$$$
+reloc 284 func @@finish_catch@@
+reloc 292 var -7 $$$$temp$$$$
+reloc 304 func @@finish_catch@@
+reloc 320 func @@try_unhook@@
+end

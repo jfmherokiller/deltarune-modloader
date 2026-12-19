@@ -172,18 +172,90 @@ the fixture folder to `mods/aurie/runnercompiler/`; run the game as in "Reproduc
 YYC section; read `runnercompiler/link.log`. On a YYC game also install the current loader
 (`modloader/build.sh`) and disable other plugins.
 
+### Function declarations (ROADMAP 43)
+
+Snippets may declare functions: `function f() {}`, constructors, `static` (including static
+methods) and struct literals with methods. Each of these is a child code entry inside the
+snippet's buffer, as in a data.win.
+
+- **Compile.** `ObjectCompiler.Compile` lists every child as a `child` record: byte offset of its
+  entry, locals, arguments, and the constructor flag (from the SCPT entry UTMT creates). An object
+  with children is written as `GMLO 2`. Linkers that only know `GMLO 1` refuse it instead of
+  mislinking it. References to a child are ordinary `func` relocations naming its
+  `gml_Script_*` name: `push.i` (2023 codegen), `pushref` (2024 codegen) and `call.i`.
+- **Link.** `gmlo::Linker` gives each child a new runner script and resolves those relocations to
+  its id. It appends a `CScript` to the runner's script table. The `CScript`'s `m_Code` is a child
+  `CCode` on the parent's VMBuffer, entered at the child's offset (`CCode+0x9C`, in bytes), the
+  way the runner builds child entries from CODE. The table is
+  `RunnerScripts` in `gmlo_link.hpp`. It is found by value: the qword in the exe's data sections
+  whose target array holds the same `CScript*`s as YYTK `GetScriptData`. Two layouts are verified
+  around it (DELTARUNE `RE/10_vm_and_scripts.md`, "Script table"):
+  - 2023 (DELTARUNE): `char** names`, `count`, `length`, `CScript**`;
+  - 2024 (Dwarf Eats Mountain): `count` at `-0x20`, `length` at `-0x08`, then `CScript**` and a
+    `std::vector<std::string>` of names.
+
+  Arrays, names and records come from the runner's allocator (`YYAlloc`), because `Script_Free`
+  releases them at game end. The record's vtable is the linker's own, with a destructor that
+  frees nothing: the runner's destructor would delete the child `CCode` through a vtable it does
+  not have. Both games exited cleanly through `game_end` after the test (below).
+- **Constructors.** Bit 31 of `CScript::m_CompiledIndex` (and of `CCode+0xA8`) marks a
+  constructor. `method()` copies it into the method's constructor flag, which `new` checks. On YYC
+  the child `CCode` of a constructor also gets flag bit 1. `new` runs a VM constructor with a
+  Locals object sized by the data.win's VARI max-locals count, and a YYC data.win has no VARI (0).
+  It then frees that object unless flag bit 0 or 1 is set, so without the bit it frees null and
+  faults (`Dwarf Eats Mountain.exe+0xEDA65A`). With bit 1, `VM::Exec` creates and frees the
+  constructor's own Locals. The cost: calling such a constructor as a plain function (no `new`)
+  does not free that call's Locals.
+- **Name resolution.** A `func` relocation resolves to the object's own child first, then to the
+  newest function any earlier linked object declared, then to the runner's names
+  (`GetNamedRoutineIndex`). The runner's by-name lookup scans its names from the end, so it also
+  finds the newest declaration. The link cache key includes those earlier declarations: an object
+  that calls `rt_add` is linked again when another object declares `rt_add` anew. `gmlrt`'s
+  compile cache re-asks the linker for objects that declare functions or call `gml_Script_*`.
+  Running a cached object again re-declares its functions.
+- **pushref (2024 codegen).** A function used as a value is `pushref` (extended opcode `0xFFF5`).
+  Its operand is `(asset type << 24) | id` (script = 5 from 2024.4), so the compiler keeps the top
+  byte and the linker writes the id into the low 24 bits. Before this change the whole operand was
+  overwritten, which made the value an object reference: `callv` then failed with "Invalid callv
+  target #2". The same rule fixes game scripts used as values on 2024 runners (ROADMAP 45).
+- **Not freed, not removed.** Like linked code, appended scripts live for the process. A
+  declaration in a snippet that is compiled again with different text adds new scripts; the old
+  ones stay callable through methods that still hold them.
+
+Test (2026-12-19): `modloader/gml_runtime/tests/FunctionDeclProbe.cpp`, one DLL for both runners,
+with the global instance as `self`. It runs one snippet per construct (direct call, method
+value, constructor, static, struct method), then a snippet declaring a function, a function with
+a static, a constructor with a static method and a struct literal with a method (50 runs, the
+static counter must keep counting and every run must reuse the first link), a second snippet
+calling those functions, a redeclaration of `rt_add` followed by the second snippet again (which
+must call the new `rt_add`), and an exception thrown in a declared function and caught by the
+snippet. Then it calls `game_end`, which runs `Script_Free` over the grown table.
+
+| Runner | Game | Result |
+|---|---|---|
+| VM | DELTARUNE launcher, Proton CachyOS | 21 checks, 0 failures; the script table grew from 237 to 251 (one script per child, consecutive ids); clean exit through `game_end` |
+| YYC | Dwarf Eats Mountain 1.1.0, Wine 11.23 | 21 checks, 0 failures; 5690 → 5704 scripts (2024 names-vector layout); clean exit through `game_end` |
+
+Fixtures and checks: `compiler/fixtures/function_decls` and `compiler/tests/test_gml_functions.py`
+(objects for both data.wins, the linked bytes and child ids the game produced, the logs).
+Reproduce: `modloader/gml_runtime/README.md`, "Function declaration test".
+
 Known limitations (all runners):
-- Live replacement (above) takes a function or event body: function declarations need
-  ROADMAP 43, and names only a loose mod adds are unknown to the compiler (ROADMAP 44; reach them
+- Live replacement (above) takes a function or event body (it may declare functions), and
+  names only a loose mod adds are unknown to the compiler (ROADMAP 44; reach them
   through `global.<name>` or `script_execute(asset_get_index(...))` meanwhile). A GML exception
   thrown inside a replaced script's linked code unwinds through the replacement callback; that
   path is untested. A hardware fault there is not caught.
-- No function declarations, constructors or `static` in snippets: they create child entries,
-  which `ObjectCompiler.Compile` rejects (ROADMAP 43).
+- Declared functions become runner scripts that are never removed (above). A YYC constructor
+  called without `new` does not free that call's Locals. Only runners with one of the two
+  verified script-table layouts (2023, 2024) can link objects that declare functions; others
+  refuse with "script table layout not recognized".
 - The compile context is the data.win on disk. With loose mods active the game runs a patched
   data.win, so names only a mod adds are unknown to the compiler (ROADMAP 44). Runtime ids are
   always the live runner's, so linking is not affected.
-- On YYC only `call.i` of a script is lowered; a script used as a value is untested (ROADMAP 45).
+- On YYC only `call.i` of a game script is lowered (declared functions hold bytecode and are
+  called directly). A game script used as a value is linked as a `pushref` script reference on
+  2024 codegen (ROADMAP 43) but is not tested on YYC (ROADMAP 45).
 - Linked code and compile results are never freed (by design: `VMBuffer::Prepare` caches by
   bytecode address). Each distinct snippet costs a few hundred bytes for the process lifetime;
   do not generate unbounded distinct sources.
@@ -429,6 +501,9 @@ Three steps, the same on VM and YYC runners:
    reloc 36 var -5 rcl_counter               # var <compile-time instance type> <name>
    end
    ```
+   An object whose source declares functions is `GMLO 2` and adds one record per declared
+   function (child entry), before `code`: `child <byte offset> <locals> <args> <constructor 0|1>
+   <gml_Script_name>` ("Function declarations" under "Runtime GML API").
 2. **Link** (in the game, game thread): `modloader/include/gmlo_link.hpp`, header-only.
    ```cpp
    #include <gmlo_link.hpp>
@@ -467,7 +542,7 @@ Rules:
   build with `tools/build_yytoolkit.sh`). `gmlo::HasExecuteCodeObject` checks the interface vtable
   first. The `YYToolkit.dll` installed in the test game (2026-11-08 build) does not have it: the
   call jumped into YYToolkit's data and crashed the game.
-- Snippets cannot declare functions yet (`GmlObjectCompiler` rejects child entries).
+- Snippets may declare functions (ROADMAP 43, "Function declarations" under "Runtime GML API").
 
 Users: `gmlrt` ("Runtime GML API"), `compiler/RunnerCompiler` link mode (VM and YYC) and
 `modloader/yyc_vm_probe` (YYC).
@@ -582,11 +657,12 @@ to count the messages.
 
 ### Limitations (YYC)
 
-- `GmlObjectCompiler` rejects code that creates child entries (`function` declarations inside a
-  snippet).
+- ~~`GmlObjectCompiler` rejects code that creates child entries.~~ Done (ROADMAP 43, "Function
+  declarations").
 - Only `call.i` is lowered. A script used as a value (`push.i` of a function id, e.g.
   `method(undefined, X)` or `callv` on it) is linked unchanged. It probably reaches the same
-  faulting script path when called; this is untested.
+  faulting script path when called; this is untested. (2024 codegen pushes such values with
+  `pushref`, linked as a script reference since ROADMAP 43; declared functions work this way.)
 - The probe's snippets run with the global instance as `self`. Instance variables on a real
   instance were verified on YYC later by the `gmlrt_smoke` run ("Runtime GML API").
 - `RunnerStrings` assumes the runner keeps the image pointer and the table pointer in the exe's
@@ -683,8 +759,8 @@ calls `gml_Script_strlen`; the expected ids in the tests are the launcher's).
 
 - Only whole snippets run, through `Code_Execute`. Swapping a linked buffer into an existing
   script's `CCode` (script replacement) and calling linked code from other GML are not done.
-- Function declarations, `static`, and anything else that creates child entries are rejected
-  by `GmlObjectCompiler`.
+- ~~Function declarations, `static`, and anything else that creates child entries are rejected
+  by `GmlObjectCompiler`.~~ Done (ROADMAP 43, "Function declarations").
 - ~~Compile-in-game is two steps.~~ `RuntimeExports.CompileObject` emits `.gmlo` in the game, and
   `gmlrt::CompileAndRun` does compile, link and run in one call ("Runtime GML API").
 - The memory figures are process-level; they show no growth per run, not a byte-exact

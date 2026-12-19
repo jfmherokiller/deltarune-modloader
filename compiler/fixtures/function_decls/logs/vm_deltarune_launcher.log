@@ -1,0 +1,33 @@
+[04:37:54.901 pid 428] [FunctionDeclProbe] gmlrt::Init: AURIE_SUCCESS, created the runtime
+[04:37:55.210 pid 428] [FunctionDeclProbe] runtime created by this plugin; compiler: context VM (158 ms)
+[04:37:55.286 pid 428] [FunctionDeclProbe] VM runner
+[04:37:55.286 pid 428] [FunctionDeclProbe] script table: 237 scripts before
+[04:37:55.286 pid 428] [FunctionDeclProbe] running step call
+[04:37:55.353 pid 428] [FunctionDeclProbe] check PASS: step call - 2 (want 2)
+[04:37:55.353 pid 428] [FunctionDeclProbe] running step method value
+[04:37:55.356 pid 428] [FunctionDeclProbe] check PASS: step method value - 8 (want 8)
+[04:37:55.356 pid 428] [FunctionDeclProbe] running step constructor
+[04:37:55.358 pid 428] [FunctionDeclProbe] check PASS: step constructor - 5 (want 5)
+[04:37:55.358 pid 428] [FunctionDeclProbe] running step static
+[04:37:55.360 pid 428] [FunctionDeclProbe] check PASS: step static - 12 (want 12)
+[04:37:55.360 pid 428] [FunctionDeclProbe] running step struct method
+[04:37:55.363 pid 428] [FunctionDeclProbe] check PASS: step struct method - 10 (want 10)
+[04:37:55.366 pid 428] [FunctionDeclProbe] check PASS: declare run 1 - 725|2|3|10|5|2 (want 725|2|3|10|5|2)
+[04:37:55.366 pid 428] [FunctionDeclProbe] check PASS: declare: a script per declared function - 6 children
+[04:37:55.366 pid 428] [FunctionDeclProbe] check PASS: script table grew by the children - 243 -> 249
+[04:37:55.366 pid 428] [FunctionDeclProbe] check PASS: script 100243 - gml_Script_rt_add -> gml_Script_rt_add, m_Code = child CCode
+[04:37:55.366 pid 428] [FunctionDeclProbe] check PASS: script 100244 - gml_Script_rt_counter -> gml_Script_rt_counter, m_Code = child CCode
+[04:37:55.366 pid 428] [FunctionDeclProbe] check PASS: script 100245 - gml_Script_RtVec -> gml_Script_RtVec, m_Code = child CCode
+[04:37:55.366 pid 428] [FunctionDeclProbe] check PASS: script 100246 - gml_Script_anon_RtVec_gml_GlobalScript_gmlrt_5_0_RtVec_gml_GlobalScript_gmlrt_5 -> gml_Script_anon_RtVec_gml_GlobalScript_gmlrt_5_0_RtVec_gml_GlobalScript_gmlrt_5, m_Code = child CCode
+[04:37:55.366 pid 428] [FunctionDeclProbe] check PASS: script 100247 - gml_Script____struct___1 -> gml_Script____struct___1, m_Code = child CCode
+[04:37:55.366 pid 428] [FunctionDeclProbe] check PASS: script 100248 - gml_Script_anon____struct___1_gml_GlobalScript_gmlrt_5_1____struct___1_gml_GlobalScript_gmlrt_5 -> gml_Script_anon____struct___1_gml_GlobalScript_gmlrt_5_1____struct___1_gml_GlobalScript_gmlrt_5, m_Code = child CCode
+[04:37:55.367 pid 428] [FunctionDeclProbe] check PASS: declare: runs 2..50 gave the expected results from the first link
+[04:37:55.367 pid 428] [FunctionDeclProbe] check PASS: repeat runs added no scripts - 249
+[04:37:55.369 pid 428] [FunctionDeclProbe] check PASS: caller uses rt_add + RtVec declared earlier - 14005
+[04:37:55.371 pid 428] [FunctionDeclProbe] check PASS: redeclared rt_add - 6
+[04:37:55.371 pid 428] [FunctionDeclProbe] check PASS: script 100249 - gml_Script_rt_add -> gml_Script_rt_add, m_Code = child CCode
+[04:37:55.373 pid 428] [FunctionDeclProbe] check PASS: caller relinked to the newest rt_add - 6005 (new link)
+[04:37:55.375 pid 428] [FunctionDeclProbe] check PASS: exception from a declared function caught by the snippet - boom
+[04:37:55.375 pid 428] [FunctionDeclProbe] script table: 251 scripts after
+[04:37:55.375 pid 428] [FunctionDeclProbe] probe done: 21 checks, 0 failure(s)
+[04:37:55.375 pid 428] [FunctionDeclProbe] calling game_end

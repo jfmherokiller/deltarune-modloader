@@ -12,6 +12,8 @@
 //           their index; new ones are appended (RunnerStrings below).
 // On YYC one more rewrite is needed: a call.i to a compiled script faults (the VM expects the
 // script's CCode to hold bytecode), so the call is lowered to script_execute(<id>, args...).
+// Functions the object declares (child entries, GMLO 2) each become a new runner script
+// (RunnerScripts below) whose CCode shares the object's buffer.
 // The linked code is wrapped in a hand-built CCode/VMBuffer and run through YYTK
 // ExecuteCodeObject (the runner's own Code_Execute).
 //
@@ -27,11 +29,13 @@
 #include <windows.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <new>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace gmlo
@@ -47,12 +51,23 @@ namespace gmlo
 		int instType = 0;         // var: compile-time instance type (-1 self, -5 global, -6 built-in, -7 local)
 	};
 
+	// A function the snippet declares (`function`, constructor, static/anonymous method): a child
+	// code entry inside the parent's buffer. The linker gives it a new runner script.
+	struct Child
+	{
+		std::string name;         // gml_Script_<name>; func relocations to it get the new script id
+		uint32_t offset = 0;      // byte offset of its entry in the parent's code
+		uint32_t locals = 0, args = 0;
+		bool constructor = false;
+	};
+
 	struct Object
 	{
 		std::string name;
 		uint32_t locals = 0, args = 0;
 		std::vector<uint32_t> code;
 		std::vector<Reloc> relocs;
+		std::vector<Child> children;
 	};
 
 	inline std::string Unescape(const std::string& s)
@@ -81,7 +96,7 @@ namespace gmlo
 			if (line.empty()) continue;
 			size_t sp = line.find(' ');
 			std::string key = line.substr(0, sp), rest = sp == std::string::npos ? "" : line.substr(sp + 1);
-			if (key == "GMLO") { header = rest == "1"; if (!header) { err = "unsupported GMLO version " + rest; return false; } }
+			if (key == "GMLO") { header = rest == "1" || rest == "2"; if (!header) { err = "unsupported GMLO version " + rest; return false; } }
 			else if (!header) { err = "missing GMLO header"; return false; }
 			else if (key == "name") obj.name = rest;
 			else if (key == "locals") obj.locals = (uint32_t)strtoul(rest.c_str(), nullptr, 10);
@@ -119,12 +134,26 @@ namespace gmlo
 				else { err = "unknown reloc kind " + r.kind; return false; }
 				obj.relocs.push_back(r);
 			}
+			else if (key == "child")
+			{
+				// child <offset> <locals> <args> <constructor 0|1> <name> (GMLO 2)
+				Child c;
+				char name[512] = {};
+				unsigned ctor = 0;
+				if (sscanf(rest.c_str(), "%u %u %u %u %511s", &c.offset, &c.locals, &c.args, &ctor, name) != 5)
+				{ err = "bad child: " + line; return false; }
+				c.constructor = ctor != 0;
+				c.name = name;
+				obj.children.push_back(c);
+			}
 			else if (key == "end") end = true;
 			// other keys (local, strings, ...) are informational
 		}
 		if (!end) { err = "missing end"; return false; }
 		for (auto& r : obj.relocs)
 			if (r.offset % 4 || r.offset / 4 + 1 >= obj.code.size()) { err = "reloc outside code"; return false; }
+		for (auto& c : obj.children)
+			if (c.offset % 4 || c.offset / 4 >= obj.code.size()) { err = "child outside code: " + c.name; return false; }
 		return true;
 	}
 
@@ -151,10 +180,59 @@ namespace gmlo
 		return op == 0xB6 || op == 0xB7 || op == 0xB8 || op == 0xBA || op == 0xBB;
 	}
 
+	// pushref (GMS 2024+): extended opcode -11 (0xFFF5) under opcode 0xFF. Its operand is
+	// (asset type << 24) | id; the runner makes a reference value of it (a script reference is
+	// what callv and method() accept), so only the low 24 bits are linked.
+	inline bool IsPushRef(uint32_t w) { return (w >> 24) == 0xFF && (w & 0xFFFF) == 0xFFF5; }
+
 	inline int32_t BranchWords(uint32_t w)   // 23-bit signed word offset
 	{
 		int32_t o = (int32_t)(w & 0x7FFFFF);
 		return (w & 0x400000) ? o - 0x800000 : o;
+	}
+
+	// ---- reading the runner's memory by value -------------------------------------------------
+
+	// VirtualQuery-backed "is [addr, addr+len) readable", caching the last region: the table
+	// searches below test every qword of the exe's data sections, and most are not pointers.
+	class ReadableCache
+	{
+	public:
+		bool operator()(uint64_t addr, size_t len)
+		{
+			if (addr < 0x10000 || addr > 0x7FFFFFFF0000ull) return false;
+			if (addr < m_Lo || addr >= m_Hi)
+			{
+				MEMORY_BASIC_INFORMATION mbi;
+				if (!VirtualQuery((void*)addr, &mbi, sizeof(mbi))) return false;
+				m_Lo = (uint64_t)mbi.BaseAddress;
+				m_Hi = m_Lo + mbi.RegionSize;
+				m_Ok = mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+					(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE));
+			}
+			return m_Ok && addr + len <= m_Hi;
+		}
+		bool operator()(const void* addr, size_t len) { return (*this)((uint64_t)addr, len); }
+
+	private:
+		uint64_t m_Lo = 0, m_Hi = 0;
+		bool m_Ok = false;
+	};
+
+	// The writable, non-executable sections of the game exe, as qword ranges.
+	inline std::vector<std::pair<uint64_t*, uint64_t*>> ExeDataSections()
+	{
+		std::vector<std::pair<uint64_t*, uint64_t*>> data;
+		HMODULE exe = GetModuleHandleW(nullptr);
+		auto* nt = (IMAGE_NT_HEADERS64*)((uint8_t*)exe + ((IMAGE_DOS_HEADER*)exe)->e_lfanew);
+		auto* sec = IMAGE_FIRST_SECTION(nt);
+		for (int i = 0; i < nt->FileHeader.NumberOfSections; i++)
+			if ((sec[i].Characteristics & IMAGE_SCN_MEM_WRITE) && !(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE))
+			{
+				auto* b = (uint64_t*)((uint8_t*)exe + sec[i].VirtualAddress);
+				data.push_back({ b, b + sec[i].Misc.VirtualSize / 8 });
+			}
+		return data;
 	}
 
 	// ---- the runner's string table ------------------------------------------------------------
@@ -179,17 +257,7 @@ namespace gmlo
 		bool Discover()
 		{
 			if (m_TableSlot) return true;
-			HMODULE exe = GetModuleHandleW(nullptr);
-			auto* dos = (IMAGE_DOS_HEADER*)exe;
-			auto* nt = (IMAGE_NT_HEADERS64*)((uint8_t*)exe + dos->e_lfanew);
-			auto* sec = IMAGE_FIRST_SECTION(nt);
-			std::vector<std::pair<uint64_t*, uint64_t*>> data;   // writable, initialized/uninitialized data
-			for (int i = 0; i < nt->FileHeader.NumberOfSections; i++)
-				if ((sec[i].Characteristics & IMAGE_SCN_MEM_WRITE) && !(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE))
-				{
-					auto* b = (uint64_t*)((uint8_t*)exe + sec[i].VirtualAddress);
-					data.push_back({ b, b + sec[i].Misc.VirtualSize / 8 });
-				}
+			auto data = ExeDataSections();   // writable, initialized/uninitialized data
 			// 1. the data.win image: a pointer to "FORM" <size> whose STRG chunk parses.
 			for (auto& [b, e] : data)
 				for (auto* p = b; p < e && !m_Image; p++)
@@ -245,25 +313,7 @@ namespace gmlo
 		std::unordered_map<std::string, uint32_t> m_Index;
 		uint8_t* m_Pool = nullptr;
 		size_t m_PoolLeft = 0;
-
-		// Most scanned qwords are not pointers; the last region queried is cached.
-		uint64_t m_RegionLo = 0, m_RegionHi = 0;
-		bool m_RegionOk = false;
-		bool Readable(uint64_t addr, size_t len)
-		{
-			if (addr < 0x10000 || addr > 0x7FFFFFFF0000ull) return false;
-			if (addr < m_RegionLo || addr >= m_RegionHi)
-			{
-				MEMORY_BASIC_INFORMATION mbi;
-				if (!VirtualQuery((void*)addr, &mbi, sizeof(mbi))) return false;
-				m_RegionLo = (uint64_t)mbi.BaseAddress;
-				m_RegionHi = m_RegionLo + mbi.RegionSize;
-				m_RegionOk = mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
-					(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE));
-			}
-			return m_RegionOk && addr + len <= m_RegionHi;
-		}
-
+		ReadableCache Readable;
 		bool ParseStrg(const uint8_t* form)
 		{
 			uint32_t size = *(const uint32_t*)(form + 4);
@@ -310,14 +360,247 @@ namespace gmlo
 		}
 	};
 
+	// ---- the runner's script table ------------------------------------------------------------
+	//
+	// Script ids are 100000 + an index into Script_Main.cpp's arrays, filled from SCPT at load
+	// (LoadGameData_ProcessChunk_SCPT; DELTARUNE RE/10 "Script table"). Around the CScript** slot:
+	//   2023 runners (DELTARUNE 2023.6):        2024 runners (Dwarf Eats Mountain 2024.14):
+	//     slot - 0x18  char**  names               slot - 0x20  int32  count
+	//     slot - 0x10  int32   count               slot - 0x08  int32  length (== count)
+	//     slot - 0x08  int32   length (== count)   slot         CScript** scripts
+	//     slot         CScript** scripts           slot + 0x08  std::vector<std::string> names
+	// count bounds every Script_GetById; names[i] serves script_get_name, error messages and the
+	// by-name lookup (which scans from the end, so the newest declaration of a name wins).
+	// The slot is found by value: the qword in the exe's data sections whose target array holds
+	// the same CScript* as YYTK GetScriptData(i). Then each layout is verified (lengths equal,
+	// names[i] == CScript::m_Name, count bounds GetScriptData) instead of trusted.
+	//
+	// A child entry becomes a new CScript appended here: m_Code is the child's CCode,
+	// m_CompiledIndex has bit 31 set for a constructor (gml_method copies it into the method's
+	// constructor flag, which `new` checks) and 0x7FFFFFFF as index, so no load-time per-index
+	// table covers it. Arrays, names and the record come from the runner's allocator (YYAlloc,
+	// MemoryManager), because Script_Free releases them at game end. The record's vtable is ours:
+	// its destructor does nothing, since the runner's would delete our CCode through a vtable it
+	// does not have. Grown arrays replace the runner's; the old ones are left alive, not freed.
+	class RunnerScripts
+	{
+	public:
+		std::string error;
+
+		bool Ready() const { return m_Slot != nullptr; }
+		int32_t Count() const { return m_Slot ? *m_Count : 0; }
+		const char* Layout() const { return !m_Slot ? "none" : m_Vector ? "2024 (names vector)" : "2023 (names array)"; }
+
+		bool Discover(YYTKInterface* yytk)
+		{
+			if (m_Slot) return true;
+			m_Yytk = yytk;
+			std::vector<std::pair<int, void*>> known;   // (index, CScript*)
+			for (int i = 0; i < 64 && known.size() < 8; i++)
+			{
+				CScript* s = nullptr;
+				if (AurieSuccess(yytk->GetScriptData(i, s)) && s) known.push_back({ i, s });
+			}
+			if (known.size() < 2) { error = "fewer than 2 scripts from GetScriptData"; return false; }
+			for (auto& [b, e] : ExeDataSections())
+				for (auto* p = b + 4; p + 4 < e && !m_Slot; p++)
+				{
+					auto** arr = (void**)*p;
+					bool ok = Readable(*p, (known.back().first + 1) * 8ull);
+					for (size_t j = 0; ok && j < known.size(); j++) ok = arr[known[j].first] == known[j].second;
+					if (ok && (VerifyArray(p, known) || VerifyVector(p, known))) m_Slot = (void***)p;
+				}
+			if (!m_Slot) { if (error.empty()) error = "script table not found"; return false; }
+			m_Length = (int32_t*)((uint8_t*)m_Slot - 0x08);
+			m_Count = (int32_t*)((uint8_t*)m_Slot - (m_Vector ? 0x20 : 0x10));
+			m_Capacity = *m_Count;
+			void** vt = *(void***)known[0].second;   // the runner's CScript vtable
+			m_Vtable[0] = vt[-1];                     // RTTI complete-object locator
+			m_Vtable[1] = (void*)&KeepScript;
+			for (int i = 2; i < 5; i++) m_Vtable[i] = Readable(vt + i - 1, 8) ? vt[i - 1] : nullptr;
+			return true;
+		}
+
+		// Appends a script running `ccode`; `id` = 100000 + its index. Game thread only.
+		bool Append(const std::string& name, void* ccode, bool constructor, int& id)
+		{
+			if (!m_Slot) { error = "script table not discovered"; return false; }
+			const auto& rt = m_Yytk->GetRunnerInterface();
+			if (!rt.YYAlloc) { error = "no YYAlloc in the runner interface"; return false; }
+			const int32_t n = *m_Count;
+			if (n >= m_Capacity)
+			{
+				const int32_t cap = n + 64;
+				auto** scripts = (void**)Alloc(rt, cap * 8ull);
+				if (!scripts) { error = "YYAlloc failed"; return false; }
+				memcpy(scripts, *m_Slot, n * 8ull);
+				if (!m_Vector)
+				{
+					auto** names = (char**)Alloc(rt, cap * 8ull);
+					if (!names) { error = "YYAlloc failed"; return false; }
+					memcpy(names, *NamesArray(), n * 8ull);
+					*NamesArray() = names;
+				}
+				*m_Slot = scripts;
+				m_Capacity = cap;
+			}
+			if (m_Vector && !GrowVector(rt, n + 1)) return false;
+			auto* rec = (uint8_t*)Alloc(rt, kScriptSize);
+			char* recName = Dup(rt, name);
+			if (!rec || !recName) { error = "YYAlloc failed"; return false; }
+			*(void**)rec = &m_Vtable[1];
+			*(void**)(rec + kScriptCode) = ccode;
+			*(uint32_t*)(rec + kScriptIndex) = (constructor ? 0x80000000u : 0u) | 0x7FFFFFFFu;
+			*(const char**)(rec + kScriptName) = recName;
+			if (m_Vector)
+			{
+				if (!PushString(rt, name)) return false;
+			}
+			else
+			{
+				char* listName = Dup(rt, name);
+				if (!listName) { error = "YYAlloc failed"; return false; }
+				(*NamesArray())[n] = listName;
+			}
+			(*m_Slot)[n] = rec;
+			*m_Length = n + 1;
+			*m_Count = n + 1;   // last: publishes the entry
+			id = kScriptIdBase + n;
+			return true;
+		}
+
+	private:
+		static constexpr size_t kScriptSize = 0x38, kScriptCode = 0x08, kScriptIndex = 0x20, kScriptName = 0x28;
+		static constexpr size_t kStdString = 32;   // MSVC std::string: buffer/pointer[16], size, capacity
+		YYTKInterface* m_Yytk = nullptr;
+		void*** m_Slot = nullptr;
+		bool m_Vector = false;
+		int32_t* m_Count = nullptr, *m_Length = nullptr;
+		int32_t m_Capacity = 0;
+		void* m_Vtable[5] = {};
+		ReadableCache Readable;
+
+		static void* KeepScript(void* self, unsigned) { return self; }   // CScript's virtual destructor
+
+		char*** NamesArray() const { return (char***)((uint8_t*)m_Slot - 0x18); }
+		uint8_t** Vector() const { return (uint8_t**)((uint8_t*)m_Slot + 0x08); }   // begin, end, capacity end
+
+		static void* Alloc(const YYRunnerInterface& rt, size_t n)
+		{
+			void* p = rt.YYAlloc((int)n);
+			if (p) memset(p, 0, n);
+			return p;
+		}
+
+		static char* Dup(const YYRunnerInterface& rt, const std::string& s)
+		{
+			auto* p = (char*)Alloc(rt, s.size() + 1);
+			if (p) memcpy(p, s.c_str(), s.size());
+			return p;
+		}
+
+		static const char* StdStringChars(const uint8_t* s)
+		{
+			return *(const uint64_t*)(s + 24) >= 16 ? *(const char* const*)s : (const char*)s;
+		}
+
+		// Makes room for `count` names. The strings move bitwise (MSVC std::string is trivially
+		// relocatable); the old buffer is not freed, so nothing is destroyed twice.
+		bool GrowVector(const YYRunnerInterface& rt, int32_t count)
+		{
+			uint8_t** v = Vector();
+			if ((size_t)(v[2] - v[0]) >= count * kStdString) return true;
+			const size_t used = v[1] - v[0], cap = (count + 63ull) * kStdString;
+			auto* buf = (uint8_t*)Alloc(rt, cap);
+			if (!buf) { error = "YYAlloc failed"; return false; }
+			memcpy(buf, v[0], used);
+			v[0] = buf;
+			v[1] = buf + used;
+			v[2] = buf + cap;
+			return true;
+		}
+
+		bool PushString(const YYRunnerInterface& rt, const std::string& name)
+		{
+			uint8_t** v = Vector();
+			uint8_t* s = v[1];
+			memset(s, 0, kStdString);
+			if (name.size() < 16)
+			{
+				memcpy(s, name.c_str(), name.size());
+				*(uint64_t*)(s + 24) = 15;
+			}
+			else
+			{
+				char* heap = Dup(rt, name);
+				if (!heap) { error = "YYAlloc failed"; return false; }
+				*(char**)s = heap;
+				*(uint64_t*)(s + 24) = name.size();
+			}
+			*(uint64_t*)(s + 16) = name.size();
+			v[1] = s + kStdString;
+			return true;
+		}
+
+		bool CheckCommon(uint64_t* slot, int32_t count, const std::vector<std::pair<int, void*>>& known, const char* layout)
+		{
+			const int32_t length = *(int32_t*)((uint8_t*)slot - 0x08);
+			if (count != length || count <= known.back().first)
+			{
+				error = std::string("script table layout not recognized (") + layout + ": count " + std::to_string(count) + ", length " + std::to_string(length) + ")";
+				return false;
+			}
+			CScript* beyond = nullptr;
+			if (AurieSuccess(m_Yytk->GetScriptData(count, beyond)) && beyond) { error = "script count does not bound GetScriptData"; return false; }
+			return true;
+		}
+
+		bool NameMatches(const char* listed, void* script)
+		{
+			const char* own = *(const char**)((uint8_t*)script + kScriptName);
+			return listed && own && Readable(listed, 1) && Readable(own, 1) && strcmp(listed, own) == 0;
+		}
+
+		bool VerifyArray(uint64_t* slot, const std::vector<std::pair<int, void*>>& known)
+		{
+			const int32_t count = *(int32_t*)((uint8_t*)slot - 0x10);
+			auto** names = *(char***)((uint8_t*)slot - 0x18);
+			if (!CheckCommon(slot, count, known, "2023") || !Readable(names, count * 8ull)) return false;
+			for (auto& [i, s] : known)
+				if (!NameMatches(names[i], s)) { error = "script names do not match the table (2023)"; return false; }
+			m_Vector = false;
+			return true;
+		}
+
+		bool VerifyVector(uint64_t* slot, const std::vector<std::pair<int, void*>>& known)
+		{
+			const int32_t count = *(int32_t*)((uint8_t*)slot - 0x20);
+			auto** v = (uint8_t**)(slot + 1);
+			if (!CheckCommon(slot, count, known, "2024")) return false;
+			if (v[1] < v[0] || v[2] < v[1] || (size_t)(v[1] - v[0]) != count * kStdString || !Readable(v[0], v[1] - v[0]))
+			{ error = "script names vector not recognized (2024)"; return false; }
+			for (auto& [i, s] : known)
+				if (!NameMatches(StdStringChars(v[0] + i * kStdString), s)) { error = "script names do not match the table (2024)"; return false; }
+			m_Vector = true;
+			return true;
+		}
+	};
+
 	// ---- linker ----------------------------------------------------------------------------
 
 	// CCode / VMBuffer fields Code_Execute and VM::Exec read (same offsets on the 2024 VM and
 	// YYC runners; see RUNTIME_COMPILER.md "YYC: running linked bytecode").
 	constexpr size_t kCCodeSize = 0xB8, kCCodeKind = 0x10, kCCodeVmBuffer = 0x68, kCCodeDebugInfo = 0x70,
 		kCCodeName = 0x80, kCCodeIndex = 0x88, kCCodeCompiledFn = 0x90, kCCodeOffset = 0x9C,
-		kCCodeLocals = 0xA0, kCCodeArgs = 0xA4;
+		kCCodeLocals = 0xA0, kCCodeArgs = 0xA4, kCCodeFlags = 0xA8;
 	constexpr size_t kVmBufferSize = 0x30, kVmBufferLength = 0x08, kVmBufferCode = 0x18, kVmBufferPrepared = 0x20;
+
+	struct LinkedChild
+	{
+		std::string name;             // gml_Script_*
+		int id = -1;                  // script id (100000 + index in the runner's script table)
+		void* ccode = nullptr;        // the child's CCode: same VMBuffer as the parent, own entry offset
+	};
 
 	struct Linked
 	{
@@ -327,6 +610,7 @@ namespace gmlo
 		size_t words = 0;
 		int loweredScriptCalls = 0;   // YYC: call.i <script> rewritten to script_execute
 		int newStrings = 0;           // strings appended to the runner's table
+		std::vector<LinkedChild> children;   // functions the object declares, one runner script each
 	};
 
 	// True if this process's YYToolkit implements YYTKInterface::ExecuteCodeObject (and
@@ -372,16 +656,41 @@ namespace gmlo
 		bool IsYYC() const { return m_Yyc; }
 		size_t LinkedCount() const { return m_Cache.size(); }
 		RunnerStrings& Strings() { return m_Strings; }
+		RunnerScripts& Scripts() { return m_Scripts; }
+
+		// Script id of a function some linked object declared (the newest declaration wins), or -1.
+		int DeclaredScript(const std::string& name) const
+		{
+			auto it = m_Declared.find(name);
+			return it == m_Declared.end() ? -1 : it->second;
+		}
 
 		// Links `obj` against the running game. On failure returns nullptr and sets `err`.
-		// Linking the same object again (same name, code and relocations) returns the first
-		// result, so relinking never allocates.
+		// Linking the same object again (same name, code, relocations and children, and the same
+		// earlier declarations for the functions it calls) returns the first result, so relinking
+		// never allocates.
+		//
+		// Functions the object declares (obj.children) each become a new runner script; func
+		// relocations resolve in this order: the object's own children, functions declared by
+		// objects linked before (newest first), then the runner's names (GetNamedRoutineIndex).
 		Linked* Link(const Object& obj, std::string& err)
 		{
 			std::string key = obj.name;
 			key.append(1, '\0').append((const char*)obj.code.data(), obj.code.size() * 4);
-			for (auto& r : obj.relocs) key.append(1, '\0').append(std::to_string(r.offset)).append(r.kind).append(1, ':').append(r.name);
-			if (auto it = m_Cache.find(key); it != m_Cache.end()) return it->second;
+			for (auto& r : obj.relocs)
+			{
+				key.append(1, '\0').append(std::to_string(r.offset)).append(r.kind).append(1, ':').append(r.name);
+				if (r.kind == "func" && !OwnChild(obj, r.name))
+					if (int id = DeclaredScript(r.name); id >= 0) key.append(1, '=').append(std::to_string(id));
+			}
+			for (auto& c : obj.children)
+				key.append(1, '\0').append("child ").append(std::to_string(c.offset)).append(1, ' ').append(std::to_string(c.locals))
+					.append(1, ' ').append(std::to_string(c.args)).append(c.constructor ? " c " : " f ").append(c.name);
+			if (auto it = m_Cache.find(key); it != m_Cache.end())
+			{
+				for (auto& c : it->second->children) m_Declared[c.name] = c.id;   // linking again re-declares
+				return it->second;
+			}
 			Linked* linked = LinkNew(obj, err);
 			if (linked) m_Cache.emplace(std::move(key), linked);
 			return linked;
@@ -407,6 +716,12 @@ namespace gmlo
 		}
 
 	private:
+		static bool OwnChild(const Object& obj, const std::string& name)
+		{
+			for (auto& c : obj.children) if (c.name == name) return true;
+			return false;
+		}
+
 		Linked* LinkNew(const Object& obj, std::string& err)
 		{
 			std::vector<uint32_t> code = obj.code;
@@ -414,29 +729,47 @@ namespace gmlo
 			auto* out = new Linked();
 			out->name = obj.name;
 
-			// 1. function ids (needed first: scripts are lowered on YYC).
+			// 0. children: the runner script ids they will get (appended at the end, step 4).
 			std::map<std::string, int> funcIds;
+			std::unordered_set<int> vmScripts;   // ids whose script runs bytecode (never lowered)
+			if (!obj.children.empty())
+			{
+				if (!m_Scripts.Discover(m_Yytk)) { err = "script table: " + m_Scripts.error; delete out; return nullptr; }
+				int next = kScriptIdBase + m_Scripts.Count();
+				for (auto& c : obj.children)
+				{
+					if (funcIds.count(c.name)) { err = "function declared twice: " + c.name; delete out; return nullptr; }
+					funcIds[c.name] = next;
+					vmScripts.insert(next++);
+				}
+			}
+			// 1. function ids (needed first: scripts are lowered on YYC).
 			for (auto& r : relocs)
 				if (r.kind == "func" && !funcIds.count(r.name))
 				{
-					int id = -1;
-					if (!AurieSuccess(m_Yytk->GetNamedRoutineIndex(r.name.c_str(), &id)) || id < 0)
+					int id = DeclaredScript(r.name);
+					if (id >= 0) vmScripts.insert(id);
+					else if (!AurieSuccess(m_Yytk->GetNamedRoutineIndex(r.name.c_str(), &id)) || id < 0)
 					{ err = "unresolved function " + r.name; delete out; return nullptr; }
 					funcIds[r.name] = id;
 				}
-			// 2. YYC: call.i <script> -> push.i <script id>; conv.i.v; call.i script_execute(argc + 1)
+			std::vector<uint32_t> entries;   // word index of each child's entry
+			for (auto& c : obj.children) entries.push_back(c.offset / 4);
+			// 2. YYC: call.i <script> -> push.i <script id>; conv.i.v; call.i script_execute(argc + 1).
+			//    Only the game's compiled scripts: a declared function's script holds bytecode, so
+			//    the VM calls it directly.
 			if (m_Yyc)
 			{
 				std::vector<uint32_t> calls;   // word index of each script call
 				for (auto& r : relocs)
-					if (r.kind == "func" && (uint8_t)(code[r.offset / 4] >> 24) == kOpCall && funcIds[r.name] >= kScriptIdBase)
+					if (r.kind == "func" && (uint8_t)(code[r.offset / 4] >> 24) == kOpCall && funcIds[r.name] >= kScriptIdBase && !vmScripts.count(funcIds[r.name]))
 						calls.push_back(r.offset / 4);
 				if (!calls.empty())
 				{
 					int scriptExecute = -1;
 					if (!AurieSuccess(m_Yytk->GetNamedRoutineIndex("script_execute", &scriptExecute)) || scriptExecute < 0)
 					{ err = "script_execute not found"; delete out; return nullptr; }
-					if (!LowerScriptCalls(code, relocs, calls, funcIds, scriptExecute, err)) { delete out; return nullptr; }
+					if (!LowerScriptCalls(code, relocs, entries, calls, funcIds, scriptExecute, err)) { delete out; return nullptr; }
 					out->loweredScriptCalls = (int)calls.size();
 				}
 			}
@@ -452,7 +785,9 @@ namespace gmlo
 				uint32_t& op = code[r.offset / 4 + 1];
 				if (r.kind == "func")
 				{
-					if (op == 0) op = (uint32_t)funcIds[r.name];   // lowered calls already hold script_execute
+					if (IsPushRef(code[r.offset / 4]))   // (asset type << 24) | id
+						op = (op & 0xFF000000u) | ((uint32_t)funcIds[r.name] & 0x00FFFFFFu);
+					else if (op == 0) op = (uint32_t)funcIds[r.name];   // lowered calls already hold script_execute
 				}
 				else if (r.kind == "var")
 				{
@@ -476,6 +811,20 @@ namespace gmlo
 			memcpy(out->code, code.data(), code.size() * 4);
 			out->words = code.size();
 			out->ccode = MakeCCode(out->code, code.size(), obj);
+			// 4. children: a CCode on the parent's VMBuffer entered at the child's offset (as the
+			//    runner builds them from CODE), and a script record pointing at it.
+			for (size_t i = 0; i < obj.children.size(); i++)
+			{
+				const Child& c = obj.children[i];
+				void* vmbuf = *(void**)((uint8_t*)out->ccode + kCCodeVmBuffer);
+				LinkedChild lc{ c.name, -1, MakeChildCCode(vmbuf, c, entries[i] * 4, m_Yyc) };
+				if (!m_Scripts.Append(c.name, lc.ccode, c.constructor, lc.id))
+				{ err = "script table: " + m_Scripts.error; return nullptr; }   // `out` leaks: earlier children are live
+				if (lc.id != funcIds[c.name])
+				{ err = "script table changed while linking " + c.name; return nullptr; }
+				out->children.push_back(lc);
+			}
+			for (auto& c : out->children) m_Declared[c.name] = c.id;
 			return out;
 		}
 
@@ -501,7 +850,9 @@ namespace gmlo
 		YYTK::YYTKInterface* m_Yytk;
 		bool m_Yyc = false;
 		RunnerStrings m_Strings;
+		RunnerScripts m_Scripts;
 		std::map<std::string, Linked*> m_Cache;   // never freed, see the header comment
+		std::unordered_map<std::string, int> m_Declared;   // gml_Script_* -> newest declaring script id
 
 		struct Fault { uintptr_t address = 0, target = 0; };
 
@@ -549,14 +900,42 @@ namespace gmlo
 			return cc;
 		}
 
+		// A declared function's CCode: shares the parent's VMBuffer (one prepared buffer, as the
+		// runner does for child entries) and starts at byte `entry`.
+		static void* MakeChildCCode(void* vmbuf, const Child& c, uint32_t entry, bool yyc)
+		{
+			auto* cc = new (std::align_val_t(16)) unsigned char[kCCodeSize]();
+			auto* name = new char[c.name.size() + 1];
+			memcpy(name, c.name.c_str(), c.name.size() + 1);
+			*(int32_t*)(cc + kCCodeKind) = 1;
+			*(void**)(cc + kCCodeVmBuffer) = vmbuf;
+			*(const char**)(cc + kCCodeName) = name;
+			*(int32_t*)(cc + kCCodeIndex) = -1;
+			*(int32_t*)(cc + kCCodeOffset) = (int32_t)entry;
+			*(int32_t*)(cc + kCCodeLocals) = (int32_t)c.locals;
+			*(int32_t*)(cc + kCCodeArgs) = (int32_t)c.args;
+			// Flags: bit 31 = constructor, as CCode_Construct sets it from the SCPT code id. On YYC
+			// a constructor also gets bit 1. `new` runs a VM constructor with a Locals object sized
+			// by the data.win's VARI max-locals count, which a YYC data.win does not have (0), and
+			// then frees that object unless bit 0 or 1 is set: with 0 it frees null and faults
+			// (Dwarf Eats Mountain exe+0xEDA65A). With bit 1 it skips the free; VM::Exec then
+			// creates and frees the constructor's own Locals. Cost: calling such a constructor
+			// as a plain function (no `new`) does not free that call's Locals.
+			uint32_t flags = c.constructor ? 0x80000000u : 0u;
+			if (c.constructor && yyc) flags |= 2;
+			*(uint32_t*)(cc + kCCodeFlags) = flags;
+			return cc;
+		}
+
 		DWORD SehRun(void* cc, CInstance* self, CInstance* other, RValue* result, AurieStatus* st, Fault* f)
 		{
 			__try { *st = m_Yytk->ExecuteCodeObject(self, other, (CCode*)cc, *result, 0); return 0; }
 			__except (Record(GetExceptionInformation(), f)) { return GetExceptionCode(); }
 		}
 
-		// Inserts 3 words before each script call and fixes branch offsets and relocation offsets.
-		static bool LowerScriptCalls(std::vector<uint32_t>& code, std::vector<Reloc>& relocs,
+		// Inserts 3 words before each script call and fixes branch offsets, relocation offsets and
+		// the child entry points (word indices in `entries`).
+		static bool LowerScriptCalls(std::vector<uint32_t>& code, std::vector<Reloc>& relocs, std::vector<uint32_t>& entries,
 			const std::vector<uint32_t>& calls, std::map<std::string, int>& funcIds, int scriptExecute, std::string& err)
 		{
 			constexpr uint32_t kInsert = 3;
@@ -608,6 +987,11 @@ namespace gmlo
 			{
 				uint32_t i = r.offset / 4;
 				r.offset = (i + shift[i] + (isCall(i) ? kInsert : 0)) * 4;
+			}
+			for (auto& e : entries)
+			{
+				if (e > code.size()) { err = "child entry outside code"; return false; }
+				e += shift[e];   // like a branch target: a child starting with a lowered call enters at its push.i
 			}
 			code.swap(out);
 			return true;

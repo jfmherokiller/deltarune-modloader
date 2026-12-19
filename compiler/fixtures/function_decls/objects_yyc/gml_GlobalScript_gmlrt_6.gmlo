@@ -1,0 +1,15 @@
+GMLO 1
+name gml_GlobalScript_gmlrt_6
+locals 2
+args 0
+local arguments
+local q
+code 840f0002 07520000 840f0001 07520000 c0020000 00000000 07520000 d9020003 00000000 4555fff9 a0000000 840f0004 07520000 840f000a 07520000 d9020002 00000000 840f03e8 08520000 c105fff9 a0000000 86058800 86050000 c005fff7 a0000000 99050000 0c550000 d9020001 00000000 9c050000
+reloc 16 func gml_Script_RtVec
+reloc 28 func @@NewGMLObject@@
+reloc 36 var -7 q
+reloc 60 func gml_Script_rt_add
+reloc 76 var -7 q
+reloc 92 var -1 len2
+reloc 108 func string
+end

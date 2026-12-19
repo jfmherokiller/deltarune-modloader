@@ -292,7 +292,16 @@ namespace gmlrt
 			// linker and cache (game thread)
 			std::unique_ptr<gmlo::Linker> m_Linker;
 			uint32_t m_RunnerStrings = 0;
-			std::unordered_map<std::string, gmlo::Linked*> m_BySource;   // never freed, like the linked code
+			// Compile cache entry. Objects that declare functions or call gml_Script_* functions are
+			// linked again on a hit (a cheap linker-cache lookup unless a newer declaration of a
+			// function they call exists), so they always call the newest declaration.
+			struct Compiled
+			{
+				gmlo::Linked* linked = nullptr;
+				gmlo::Object obj;          // kept only when relink is set
+				bool relink = false;
+			};
+			std::unordered_map<std::string, Compiled> m_BySource;   // never freed, like the linked code
 			// live replacement (game thread)
 			yyc::vm::detail::PFN_Exec m_Exec = nullptr;
 			bool m_ExecTried = false;
@@ -369,14 +378,27 @@ namespace gmlrt
 				if (!ReadyImpl(err)) return nullptr;
 				std::string key = name;
 				key.append(1, '\0').append(source);
-				if (auto it = m_BySource.find(key); it != m_BySource.end()) return it->second;
+				if (auto it = m_BySource.find(key); it != m_BySource.end())
+				{
+					Compiled& c = it->second;
+					if (!c.relink) return c.linked;
+					gmlo::Linked* linked = m_Linker->Link(c.obj, err);
+					if (linked) c.linked = linked;
+					return linked;
+				}
 				const std::string entry = name.empty() ? "gml_GlobalScript_gmlrt_" + std::to_string(m_BySource.size()) : name;
 				std::string text;
 				if (!CallCompiler(entry, source, text)) { err = "compile: " + text; return nullptr; }
 				gmlo::Object obj;
 				if (!gmlo::Parse(text, obj, err)) return nullptr;
 				gmlo::Linked* linked = m_Linker->Link(obj, err);
-				if (linked) m_BySource.emplace(std::move(key), linked);
+				if (!linked) return nullptr;
+				Compiled c{ linked };
+				c.relink = !obj.children.empty();
+				for (auto& r : obj.relocs)
+					c.relink = c.relink || (r.kind == "func" && r.name.rfind("gml_Script_", 0) == 0);
+				if (c.relink) c.obj = std::move(obj);
+				m_BySource.emplace(std::move(key), std::move(c));
 				return linked;
 			}
 

@@ -1,0 +1,4 @@
+name gml_GlobalScript_gmlrt_4
+lowered 0
+child 100241 40 gml_Script____struct___0
+child 100242 56 gml_Script_anon____struct___0_gml_GlobalScript_gmlrt_4_0____struct___0_gml_GlobalScript_gmlrt_4

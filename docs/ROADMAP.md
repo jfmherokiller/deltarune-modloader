@@ -518,15 +518,26 @@ locations and code-entry evidence for each one.
     1029 checks and Dwarf Eats Mountain (YYC) 1028 checks, 0 failures, no memory growth beyond
     the game's own, before/after screenshots (`compiler/RUNTIME_COMPILER.md`, "Live
     replacement"). Untested: GML exceptions thrown inside a replaced script's linked code.
-43. **[feature] M: function declarations in snippets.** `ObjectCompiler.Compile` rejects code that
-    creates child entries (`function`, constructors, `static`). Needs child `CCode`s sharing the
-    parent buffer, and `push.i` function-id relocations to them.
+43. ~~**[feature] M: function declarations in snippets.**~~ **Done (2026-12-19):** compiled
+    snippets may declare functions, constructors, `static` and struct-literal methods.
+    `ObjectCompiler.Compile` writes each child entry as a `child` record (`GMLO 2`). The shared
+    linker (`gmlo_link.hpp`) appends a runner script per child: a `CScript` whose child `CCode`
+    shares the parent's VMBuffer at the child's offset. It finds the script table by value and
+    verifies the 2023 and 2024 layouts. `push.i`/`pushref`/`call.i` relocations to a child get
+    its id, and later objects call the newest declaration. Constructors are flagged as the runner
+    expects; on YYC they also get CCode flag bit 1, which avoids a null free in `new`. Fixed on
+    the way: `pushref` operands keep their asset-type byte, so function values work on 2024
+    codegen. Live: `FunctionDeclProbe` passed 21 checks on the DELTARUNE launcher (VM) and on
+    Dwarf Eats Mountain (YYC), both exiting cleanly through `game_end`
+    (`compiler/RUNTIME_COMPILER.md`, "Function declarations"; `compiler/tests/test_gml_functions.py`).
 44. **[feature] M: compile context from the live runner.** The compiler loads the data.win on disk.
     With loose mods active the game runs a patched data.win, so names that only mods add are
     unknown to the compiler. Implement Underanalyzer's `IGameContext` over YYTK lookups (asset,
     script and function names), then no data.win is needed at all (RUNTIME_COMPILER.md piece 2).
 45. **[test] S: YYC script values.** Only `call.i` of a script is lowered. A script used as a value
-    (`push.i` of its id, `method()`, `callv`) is linked unchanged and untested on YYC.
+    (`push.i` of its id, `method()`, `callv`) is linked unchanged and untested on YYC. On 2024
+    codegen such values are `pushref` script references, linked correctly since 43 (declared
+    functions as values pass on YYC); game scripts as values are still untested.
 46. ~~**[feature] S: a GmlRuntime plugin with a public interface.**~~ Done (2026-12-15): one
     runtime per process, published as the Aurie interface `GmlRuntime` (first `gmlrt::Init` wins,
     later plugins attach, as with `GmScriptHooks`). It owns the CLR, the linker with its link cache
