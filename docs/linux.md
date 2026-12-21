@@ -29,6 +29,25 @@ STEAM_COMPAT_CLIENT_INSTALL_PATH=~/.local/share/Steam SteamAppId=1671210 \
 WINEDLLOVERRIDES="version=n,b" <proton dir>/proton run <game dir>/DELTARUNE.exe
 ```
 
+### Stay on the latest release automatically
+
+`scripts/update_game_install.py` installs the newest GitHub release (every push to main makes
+one) into the game folder: `version.dll`, `mods/native`, `mods/aurie` (plus Runner Studio's
+`RunnerEditor.dll`), `mods/tools` and `mods/plugins`. It never overwrites `mods/modloader.ini`
+or `load_order.txt`, never touches mod folders, does nothing while `DELTARUNE.exe` or the
+compiler runs, and copies every file it replaces to `<backup dir>/<date>-autoupdate-<tag>/`.
+The installed tag is kept in `mods/.modloader-release`.
+
+```sh
+scripts/update_game_install.py --dry-run          # what would change
+scripts/update_game_install.py                    # update now
+scripts/update_game_install.py --install-timer --backup-dir <dir>   # systemd --user, every 10 min
+journalctl --user -u deltarune-autoupdate         # what it did
+scripts/update_game_install.py --remove-timer
+```
+
+Settings (`DR_GAME_DIR`, `DR_BACKUP_DIR`) live in `~/.config/deltarune-modloader/autoupdate.conf`.
+
 ## Build (clang-cl, MSVC ABI)
 
 Needs `clang`, `lld`, and an MSVC + Windows SDK sysroot:
