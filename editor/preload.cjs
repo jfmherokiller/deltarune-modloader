@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('editorAPI', {
   index: () => ipcRenderer.invoke('workspace:index'),
   read: path => ipcRenderer.invoke('workspace:read', path),
   save: (path, text, revision) => ipcRenderer.invoke('workspace:save', path, text, revision),
+  saveToMod: (entry, dataDir, text) => ipcRenderer.invoke('workspace:saveToMod', entry, dataDir, text),
   search: query => ipcRenderer.invoke('workspace:search', query),
   discover: () => ipcRenderer.invoke('runtime:discover'),
   snapshot: pid => ipcRenderer.invoke('runtime:snapshot', pid),

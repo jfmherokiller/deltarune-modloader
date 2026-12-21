@@ -164,6 +164,35 @@ class Workspace {
     return { path: relative, revision: revision(Buffer.from(next)) };
   }
 
+  // A new text file (missing parent folders are created). Refuses when the file exists: replacing
+  // one goes through the revision-checked save().
+  async create(relative, text) {
+    relative = safeRelative(relative);
+    const item = metadata(relative);
+    if (!item) fail('UNSUPPORTED_FILE', 'Unsupported loose-mod asset');
+    if (item.kind === 'sprite' || item.kind === 'sound') fail('BINARY_FILE', 'Media assets cannot be created as text');
+    if (typeof text !== 'string') fail('INVALID_TEXT', 'Text must be a string');
+    if (Buffer.byteLength(text, 'utf8') > TEXT_LIMIT) fail('TOO_LARGE', `Text exceeds ${TEXT_LIMIT} bytes`);
+    if (text.includes('\0') || Buffer.from(text, 'utf8').toString('utf8') !== text) fail('BINARY_FILE', 'Only valid UTF-8 text is editable');
+    const absolute = path.join(this.root, relative);
+    const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    return exclusive(key, async () => {
+      let current = this.root;
+      await noLinks(current);
+      for (const component of relative.split('/').slice(0, -1)) {
+        current = path.join(current, component);
+        try { await fs.mkdir(current); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+        if (!(await noLinks(current)).isDirectory()) fail('UNSAFE_PATH', 'Not a folder');
+      }
+      let handle;
+      try { handle = await fs.open(absolute, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0), 0o644); }
+      catch (error) { if (error.code === 'EEXIST') fail('EXISTS', 'File already exists'); throw error; }
+      try { await handle.writeFile(text, 'utf8'); await handle.sync(); }
+      finally { await handle.close(); }
+      return { path: relative, revision: revision(Buffer.from(text, 'utf8')) };
+    });
+  }
+
   async search(query) {
     if (typeof query !== 'string' || query.length > 4096) fail('INVALID_QUERY', 'Search requires a literal string up to 4096 characters');
     if (!query) return [];

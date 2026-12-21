@@ -28,7 +28,7 @@ struct FakeBackend final : LiveBackend {
         ++decompiles;
         if (target == "gml_Script_native") { err = "gml_Script_native is replaced by native code from another plugin"; return false; }
         if (target == "gml_Object_obj_bad_Step_0") { err = "gml_Object_obj_bad_Step_0: bytecode at word 3: branch target outside the code"; return false; }
-        out.source = decompileSource; out.entry = target; out.bytes = 24; out.digest = 0x0123456789abcdefull;
+        out.source = decompileSource; out.entry = target; out.dataDir = "chapter5_windows"; out.bytes = 24; out.digest = 0x0123456789abcdefull;
         for (auto& [id, t] : active) if (t == target) { out.liveId = id; out.body = true; }
         return true;
     }
@@ -139,7 +139,18 @@ int main() {
     r = d.Handle(RunnerType::VM, Req("decompile " + N + " k3 =gml_Object_obj_x_Step_0\n"), now);
     json = EncodeLiveResponse(r);
     CHECK(r.applied && r.source == "x += 1;\n" && r.id == 0 && !r.owned && fake.decompiles == 1);
-    CHECK(Has(json, "\"op\":\"decompile\"") && Has(json, "\"generated\":true") && Has(json, "\"source\":\"x += 1;\\n\"") && Has(json, "\"digest\":\"0123456789abcdef\"") && Has(json, "\"bytes\":24"));
+    CHECK(Has(json, "\"op\":\"decompile\"") && Has(json, "\"generated\":true") && Has(json, "\"source\":\"x += 1;\\n\"") && Has(json, "\"digest\":\"0123456789abcdef\"") && Has(json, "\"bytes\":24") && Has(json, "\"dataDir\":\"chapter5_windows\""));
+    // dataDir: the data.win folder from the command line, relative to the game folder (Save to mod).
+    const std::wstring game = L"Z:\\games\\DELTARUNE";
+    CHECK(DataDirFromCommandLine(L"\"Z:\\games\\DELTARUNE\\DELTARUNE.exe\"", game) == ".");
+    CHECK(DataDirFromCommandLine(L"DELTARUNE.exe -game chapter5_windows/data.win", game) == "chapter5_windows");
+    CHECK(DataDirFromCommandLine(L"\"Z:\\games\\DELTARUNE\\DELTARUNE.exe\" -game \"Z:\\games\\DELTARUNE\\chapter2_windows\\data.win\" launcher switch_-1", game) == "chapter2_windows");
+    CHECK(DataDirFromCommandLine(L"x.exe -GAME z:\\GAMES\\deltarune\\data.win", game) == ".");
+    CHECK(DataDirFromCommandLine(L"x.exe -game data.win", game) == ".");
+    CHECK(DataDirFromCommandLine(L"x.exe -game \".\\sub dir\\data.win\"", game) == "sub dir");
+    CHECK(DataDirFromCommandLine(L"x.exe -game C:\\elsewhere\\data.win", game).empty());
+    CHECK(DataDirFromCommandLine(L"x.exe -game ..\\up\\data.win", game).empty());
+    CHECK(DataDirFromCommandLine(L"x.exe -game Z:\\games\\DELTARUNEX\\data.win", game).empty());
     r = d.Handle(RunnerType::VM, Req("status " + N + " k3\n"), now);
     CHECK(r.unknown && r.code == "notFound");   // not remembered
     r = d.Handle(RunnerType::VM, Req("decompile " + N + " k3 =gml_Object_obj_x_Step_0\n"), now);

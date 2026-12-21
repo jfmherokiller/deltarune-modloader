@@ -79,9 +79,11 @@ function shortName(file) { return file.object ? `${file.object} · ${file.event}
 const LIVE_LABEL='Decompiled live VM code';
 function tabName(doc) { return doc.transient ? `${doc.file.name.replace(/\.gml$/,'').replace(/^gml_(?:GlobalScript|Script)_/,'')} · live VM` : shortName(doc.file); }
 function dirty(doc) { return !!doc.session && doc.session.getValue() !== doc.saved; }
+// A decompiled buffer can be saved to a mod even unedited, until it has been saved somewhere.
+function savable(doc) { return dirty(doc) || (!!doc.transient && !doc.live?.savedTo); }
 function anyDirty() { return [...documents.values()].some(dirty); }
 function syncState() {
-  $('#save').disabled = !active?.session || !dirty(active);
+  $('#save').disabled = !active?.session || !savable(active);
   $('#save-state').textContent = anyDirty() ? 'Unsaved changes' : 'No changes';
   document.title = `${anyDirty() ? '● ' : ''}${project?.name || 'Runner Studio'} — Runner Studio`;
   renderTabs();
@@ -158,7 +160,8 @@ function inspect(doc) {
     const l=doc.live;
     properties(panel,[['Source',l.known ? 'Source applied live by this editor (retained text)' : `${LIVE_LABEL} (generated, not original source)`],['Process',l.pid],['Code entry',l.entry],
       ['Bytecode',l.known ? '—' : `${l.bytes} bytes · xxh64 ${l.digest}`],['Live replacement',l.id ? `#${l.id}${l.owned ? ' (this editor session)' : ' (another plugin or session)'}` : 'none (game code)'],
-      ['File','Not a workspace file. Save writes only to a matching loose file in the open mod.']]);
+      ['File',l.savedTo ? `Saved to ${l.savedTo}` : 'Not a workspace file. Save replaces the matching loose file of the open mod, or offers Save to mod.'],
+      ['data.win folder',l.dataDir ?? 'unknown']]);
     if(!l.known) panel.append(element('p','Comments, formatting, macros, enum names and local names discarded by the compiler cannot be recovered. Apply live compiles this buffer in the game; Revert live restores the running code only.','muted inset'));
   } else
   properties(panel,[['Scope',doc.file.chapter==='launcher' ? 'Root / game' : doc.file.chapter],['Resource',doc.file.kind],['File',doc.path],['Apply','Live replacement available only with a compatible runner']]);
@@ -225,17 +228,25 @@ function preview(doc) {
     host.append(element('p','Local preview only. Playback here does not trigger audio in the game.','muted'));
   }
 }
-// A transient (decompiled) buffer is saved only over the matching loose file of the open mod,
-// through the same revision-checked workspace save, after confirmation. It never creates files
-// and never touches data.win.
+// A transient (decompiled) buffer is saved over the matching loose file of the open mod, through
+// the same revision-checked workspace save, after confirmation. Without one, Save to mod writes
+// <mod>/<data.win folder>/code/<entry>.gml into a mod folder the user picks or creates (main
+// process dialogs). It never touches data.win.
+const saveEntry=doc=>/^gml_/.test(doc.live.entry) ? doc.live.entry : `gml_Script_${doc.live.entry}`;
 function workspaceMatch(doc) {
-  const want=doc.file.name.toLowerCase();
-  return (project?.files || []).filter(file=>file.kind===doc.file.kind && file.path.split('/').pop().toLowerCase()===want);
+  const want=new Set([doc.file.name.toLowerCase(),`${saveEntry(doc)}.gml`.toLowerCase()]);
+  return (project?.files || []).filter(file=>file.kind===doc.file.kind && want.has(file.path.split('/').pop().toLowerCase()));
+}
+async function saveToMod(doc) {
+  const text=doc.session.getValue(), result=await api.saveToMod(saveEntry(doc),doc.live.dataDir ?? null,text);
+  if(!result) return;
+  doc.saved=text; doc.live.savedTo=`${result.mod}/${result.path}`; syncState(); if(active===doc) inspect(doc);
+  if(project?.root===result.root) { project.files=(await api.index()).files; renderTree(); }
+  log(`Saved ${doc.live.known ? 'applied live source' : LIVE_LABEL.toLowerCase()} to ${doc.live.savedTo}${result.replaced ? ' (replaced the existing file)' : ''}. Not applied to the running game; the mod's loose GML loads on the next start.`,'success');
 }
 async function saveTransient(doc) {
   const matches=workspaceMatch(doc);
-  if(!project) throw new Error(`${LIVE_LABEL} is not a workspace file. Open the mod that should hold it, then Save again.`);
-  if(!matches.length) throw new Error(`No loose file named ${doc.file.name} in ${project.name}. Create it in the mod first; Runner Studio never saves decompiled code anywhere else.`);
+  if(!matches.length) return saveToMod(doc);
   if(matches.length>1) throw new Error(`Several loose files are named ${doc.file.name} (${matches.map(file=>file.path).join(', ')}); open the one to change and paste the code there.`);
   const target=matches[0];
   if(!confirm(`Replace the saved contents of ${target.path} with this ${doc.live.known ? 'applied live source' : 'decompiled live VM code'}? This only writes the loose file; the running game is not changed.`)) return;
@@ -244,12 +255,12 @@ async function saveTransient(doc) {
   const open=documents.get(target.path);
   if(open && !dirty(open)) { open.session.setValue(text); open.saved=text; }
   if(open) open.revision=result.revision;
-  doc.saved=text; syncState();
+  doc.saved=text; doc.live.savedTo=`${project.name}/${target.path}`; syncState(); if(active===doc) inspect(doc);
   log(`Saved ${LIVE_LABEL.toLowerCase()} buffer to ${target.path}. Not applied to the running game.`,'success');
 }
 async function save() {
   const doc=active;
-  if(!doc?.session || !dirty(doc)) return;
+  if(!doc?.session || !savable(doc)) return;
   if(doc.transient) { $('#save').disabled=true; try { await saveTransient(doc); } finally { syncState(); } return; }
   const text=doc.session.getValue(); $('#save').disabled=true;
   try {
@@ -389,7 +400,7 @@ async function decompileLive(name) {
     const result=await api.decompileLiveCode(runtime,target);
     if(runtime!==connectedRuntime) throw new Error('The connection changed while decompiling; nothing was opened.');
     if(result.outcome!=='applied') throw new Error(`Decompile live code ${target}: ${result.error || 'refused'}`);
-    const live={entry:result.entry || target,target,known:false,id:result.id,owned:result.owned,body:result.body,bytes:result.bytes,digest:result.digest};
+    const live={entry:result.entry || target,target,dataDir:result.dataDir ?? null,known:false,id:result.id,owned:result.owned,body:result.body,bytes:result.bytes,digest:result.digest};
     if(openTransient(runtime,live,result.source))
       log(`${LIVE_LABEL}: ${live.entry} (${result.bytes} bytes${result.id ? `, live replacement #${result.id}` : ''}). Generated from bytecode; not original source and not saved.`,'success');
   } catch(error) { report(error); }

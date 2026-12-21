@@ -65,8 +65,12 @@ install or inject a loader, launch a game, or modify any `data.win`.
   original source: comments, formatting, macros and some local names cannot come back).
   - Read-only: nothing in the game changes. The first decompile asks for the live-code session.
   - The buffer is not a workspace file. **Apply live** / **Revert live** work on it as usual (only
-    for the process it came from). **Save** writes it only over the loose file of the same name in
-    the open mod, after confirmation; it never creates files or touches data.win.
+    for the process it came from). **Save** replaces the loose file of the same name in the open
+    mod, after confirmation. Without one (or with no mod open) it offers **Save to mod**: pick or
+    create a mod folder, choose the data.win it is for (this process's chapter folder or
+    `all_chapters`), and it writes `<mod>/<folder>/code/<entry>.gml`, asking before replacing an
+    existing file. Unedited decompiled code can be saved too. Saving never touches data.win or the
+    running game; LooseMods loads the file on the next start.
   - Code this editor applied in the session is offered as the source you applied instead.
   - Refused with the reason in Output: YYC games, scripts replaced by another plugin's native
     code, unreadable or malformed bytecode; open buffers stay as they were.

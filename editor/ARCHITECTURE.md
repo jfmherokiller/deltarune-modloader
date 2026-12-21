@@ -76,7 +76,7 @@ Scripts tab: script row / typed gml_* name
          multiple of 4, whole buffer readable), copy it
        gmlo::Unlink (gmlo_unlink.hpp): validate every instruction, operand ids -> names
        RuntimeExports.DecompileLive (in-process CLR): Underanalyzer over the live compile context
-  <- {source, entry, bytes, digest, id, owned, body, generated:true}
+  <- {source, entry, bytes, digest, id, owned, body, dataDir, generated:true}
 transient editor buffer "Decompiled live VM code" (path live:<pid>:<entry>, not a workspace file)
 ```
 
@@ -84,9 +84,10 @@ Name provenance (`RE/10_vm_and_scripts.md`, "Live decompilation"; nothing from d
 
 | What | Source in the running game |
 |---|---|
-| user variables | the runner's variable name table (`g_UserVarNames`), located by value from VARI names and YYTK `GetVariableSlot` |
+| user variables | every VARI name of the loaded data.win image with the slot YYTK `GetVariableSlot` reports; for names added at run time, the runner's name table (`g_UserVarNames`) located by value |
 | built-in variables | YYTK `GetBuiltinVariableInformation` |
 | built-in functions | the runner's `RFunction` table, located by value, each answer checked with `GetNamedRoutineIndex` |
+| extension functions (ids >= 500000) | FUNC chunk names of the loaded image that `GetNamedRoutineIndex` maps to the id |
 | scripts and declared functions | YYTK `GetScriptData` (`CScript::m_Name`); children are CCodes sharing the parent's buffer |
 | strings | the runner's string table (`gmlo::RunnerStrings`) |
 | assets used as values | `<kind>_exists` + `<kind>_get_name` built-ins, game thread only; unknown ids stay numbers |
@@ -100,8 +101,13 @@ was. The request names an entry; it never carries an address, and there is no ge
 The result is semantically equivalent GML, not the original source: comments, formatting,
 macros, enum names and discarded local names are gone, and the buffer says so. Code this editor
 applied in the current session is offered as the retained source instead. A transient buffer
-applies only to the process it was decompiled from, and Save writes it only over a matching loose
-file of the open mod, after confirmation.
+applies only to the process it was decompiled from. Save replaces a matching loose file of the
+open mod after confirmation; otherwise **Save to mod** (`workspace:saveToMod`, `lib/save-to-mod.cjs`)
+asks in the main process for the mod folder (native picker, can create it) and the data.win folder,
+and writes `<mod>/<dataDir or all_chapters>/code/<entry>.gml` (`.` = `<mod>/code`). The renderer
+sends only the code entry name, the reply's `dataDir` and the text; it never names a path. `dataDir`
+is the folder of the process's data.win relative to the game folder, from its `-game` argument
+(`DataDirFromCommandLine`), or null when unknown.
 
 ## Initial targets and evidence
 

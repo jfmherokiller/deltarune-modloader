@@ -294,3 +294,16 @@ test('index classifies supported loose assets with deterministic metadata', asyn
   assert.equal(result.files.find(f => f.path.endsWith('.diff')).kind, 'patch');
   assert.deepEqual(result.files.filter(f => f.chapter === 'launcher').map(f => f.kind).sort(), ['origin', 'script', 'sound', 'sound', 'sprite']);
 });
+
+test('create writes a new loose file with its folders and refuses existing or unsafe paths', async t => {
+  const { root, workspace } = await fixture(t, { 'code/old.gml': 'old();\n' });
+  const made = await workspace.create('chapter5_windows/code/gml_GlobalScript_scr_x.gml', 'function scr_x() {}\n');
+  assert.equal(made.path, 'chapter5_windows/code/gml_GlobalScript_scr_x.gml');
+  assert.equal(made.revision, hash('function scr_x() {}\n'));
+  assert.equal(await fs.readFile(path.join(root, made.path), 'utf8'), 'function scr_x() {}\n');
+  await assert.rejects(workspace.create('code/old.gml', 'x'), { code: 'EXISTS' });
+  assert.equal(await fs.readFile(path.join(root, 'code/old.gml'), 'utf8'), 'old();\n');
+  for (const bad of ['../x.gml', 'code/.hidden.gml', 'code/x.png', 'code/x.txt'])
+    await assert.rejects(workspace.create(bad, 'x'), error => ['INVALID_PATH', 'UNSUPPORTED_FILE', 'BINARY_FILE'].includes(error.code), bad);
+  await assert.rejects(workspace.create('code/n.gml', 'a\0b'), { code: 'BINARY_FILE' });
+});

@@ -64,7 +64,7 @@ async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine p
       // Live decompilation (SYNTHETIC): canned generated text per target, an unreadable buffer error.
       if(op==='decompile') {
         const name=decoded(target), id=state.liveActive.get(name) ?? 0;
-        Object.assign(base,{generated:true,entry:name,bytes:0,digest:null,source:null,body:false,owned:id>0,id});
+        Object.assign(base,{generated:true,entry:name,bytes:0,digest:null,source:null,body:false,owned:id>0,id,dataDir:state.dataDir ?? null});
         if(name==='gml_Object_obj_bad_Step_0') Object.assign(base,{outcome:'rejected',code:'decompile',owned:false,id:0,error:'gml_Object_obj_bad_Step_0: bytecode at word 3: branch target outside the code'});
         else Object.assign(base,{source:state.decompiled[name] ?? 'value = 1;\n',bytes:24,digest:'0123456789abcdef'});
       }
@@ -504,6 +504,55 @@ test('Decompile live code opens a labelled transient buffer that applies, revert
     await page.waitForTimeout(300);
     assert.equal(fixture.state.liveCommands.length,sent);
   } finally { if(ui) await ui.close(); await fixture.close(); await fs.rm(root,{recursive:true,force:true}); }
+});
+
+test('Save to mod writes a decompiled buffer into a picked mod folder when no mod is open', {timeout:60000}, async()=>{
+  const mods=await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(),'runner-save-to-mod-ui-'));
+  const fixture=await syntheticInspector(); Object.assign(fixture.state,{liveCode:true,runnerType:'vm',dataDir:'chapter5_windows'});
+  fixture.state.decompiled.gml_GlobalScript_scr_fixture='function scr_fixture()\n{\n    return 1;\n}\n';
+  let ui;
+  const until=(page,text)=>page.waitForFunction(t=>document.querySelector('#log').textContent.includes(t),text,{timeout:6000});
+  try {
+    ui=await launchFixture([]); const {app,page}=ui;
+    page.on('dialog',dialog=>dialog.accept().catch(()=>{}));
+    // SYNTHETIC native dialogs: the folder picker returns <mods>/NewMod (created by Save to mod),
+    // the data.win question picks the first button (this process's chapter folder) and a
+    // replacement prompt answers __replace (0 = Replace, 1 = Cancel).
+    await app.evaluate(({dialog},root)=>{
+      globalThis.__asked=[]; globalThis.__replace=1;
+      dialog.showOpenDialog=async(_w,o)=>{ globalThis.__asked.push(o.title); return {canceled:false,filePaths:[root]}; };
+      dialog.showMessageBox=async(_w,o)=>{ globalThis.__asked.push(o.message); return {response:/already exists/.test(o.message) ? globalThis.__replace : 0}; };
+    },path.join(mods,'NewMod'));
+    await connectFixture(page,fixture.pid);
+    await page.getByRole('button',{name:'Runtime Explorer',exact:true}).click();
+    await page.locator('#runtime-scripts-tab').click();
+    await page.locator('#runtime-decompile-target').fill('gml_GlobalScript_scr_fixture');
+    await page.locator('#runtime-decompile-submit').click();
+    await until(page,'Decompiled live VM code: gml_GlobalScript_scr_fixture');
+    assert.match(await page.locator('#resource-inspector').innerText(),/chapter5_windows/);
+    // Unedited decompiled code can be saved; no mod is open, so Save offers Save to mod.
+    assert.equal(await page.locator('#save').isDisabled(),false);
+    await page.locator('#save').click();
+    const file=path.join(mods,'NewMod','chapter5_windows','code','gml_GlobalScript_scr_fixture.gml');
+    await until(page,'to NewMod/chapter5_windows/code/gml_GlobalScript_scr_fixture.gml');
+    assert.equal(await fs.readFile(file,'utf8'),'function scr_fixture()\n{\n    return 1;\n}\n');
+    // (renderer confirm() prompts also reach the stubbed showMessageBox: keep the Save to mod ones)
+    const asked=(await app.evaluate(()=>globalThis.__asked)).filter(m=>/to mod|data\.win should|already exists/.test(m));
+    assert.match(asked[0],/Save gml_GlobalScript_scr_fixture\.gml to mod/);
+    assert.match(asked[1],/Which data\.win should NewMod change/);
+    assert.equal(await page.locator('#save').isDisabled(),true);
+    // Saving again over the existing file asks first; Cancel keeps it.
+    await page.evaluate(()=>ace.edit('code-editor').setValue('function scr_fixture()\n{\n    return 2;\n}\n',-1));
+    await page.locator('#save').click();
+    await page.waitForTimeout(500);
+    assert.match((await app.evaluate(()=>globalThis.__asked)).at(-1),/already exists in NewMod\. Replace it\?/);
+    assert.match(await fs.readFile(file,'utf8'),/return 1;/);
+    await app.evaluate(()=>{ globalThis.__replace=0; });
+    await page.locator('#save').click();
+    await until(page,'(replaced the existing file)');
+    assert.match(await fs.readFile(file,'utf8'),/return 2;/);
+    assert.equal(fixture.state.liveApplies.length,0,'saving never applies live');
+  } finally { if(ui) await ui.close(); await fixture.close(); await fs.rm(mods,{recursive:true,force:true}); }
 });
 
 // Replace dialog.showMessageBoxSync in the main process: every call is counted and answered with

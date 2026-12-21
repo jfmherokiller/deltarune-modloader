@@ -139,9 +139,14 @@ test('live decompile is read-only, validates its reply and accepts large generat
     const ok = await runtime.liveDecompile(process.pid, 'a'.repeat(32), 'd-1', 'gml_Object_obj_x_Step_0');
     assert.equal(ok.source, big); assert.equal(ok.generated, true);
     assert.equal(commands.at(-1), `decompile ${'a'.repeat(32)} d-1 =gml_Object_obj_x_Step_0\n`);
+    // dataDir: the data.win folder ('.' = game folder); bridges before it omit the field.
+    for (const dataDir of ['chapter5_windows', '.', null, 'sub dir/x']) {
+      reply = {source:'x', dataDir};
+      assert.equal((await runtime.liveDecompile(process.pid, 'a'.repeat(32), 'd-5', 'gml_Object_obj_x_Step_0')).dataDir, dataDir);
+    }
     reply = {outcome:'rejected',code:'decompile',source:null,digest:null,error:'bytecode at word 3: branch target outside the code'};
     assert.match((await runtime.liveDecompile(process.pid, 'a'.repeat(32), 'd-2', 'gml_Object_obj_x_Step_0')).error, /branch target/);
-    for (const bad of [{generated:false,source:'x'}, {source:null}, {source:'x',digest:'nothex'}, {source:'x',owned:true,id:0}, {source:'x',entry:'../x'}, {source:'x'.repeat(runtime.LIVE_DECOMPILE_MAX + 1)}]) {
+    for (const bad of [{generated:false,source:'x'}, {source:null}, {source:'x',digest:'nothex'}, {source:'x',owned:true,id:0}, {source:'x',entry:'../x'}, {source:'x',dataDir:'../up'}, {source:'x',dataDir:'C:/abs'}, {source:'x',dataDir:'/abs'}, {source:'x',dataDir:5}, {source:'x'.repeat(runtime.LIVE_DECOMPILE_MAX + 1)}]) {
       reply = bad;
       await assert.rejects(runtime.liveDecompile(process.pid, 'a'.repeat(32), 'd-3', 'gml_Object_obj_x_Step_0'), JSON.stringify(bad).slice(0, 60));
     }

@@ -28,11 +28,17 @@ struct LiveResponse {
     bool liveCode = false, applied = false, unknown = false, duplicate = false; int id = 0; uint64_t sampledAt = 0;
     // decompile: the generated GML, the code entry it came from, the copied bytecode's length and
     // xxh64, whether it is a live script replacement's body, and whether `id` (the live
-    // replacement it shows, 0 = none) was applied by this editor session.
-    std::string source, entry; uint32_t bytes = 0; uint64_t digest = 0; bool body = false, owned = false;
+    // replacement it shows, 0 = none) was applied by this editor session. dataDir: the folder of the
+    // data.win this process runs, relative to the game folder ("." = the game folder, empty =
+    // unknown); a loose mod mirrors it (mods\<Mod>\<dataDir>\code), so Save to mod can default to it.
+    std::string source, entry, dataDir; uint32_t bytes = 0; uint64_t digest = 0; bool body = false, owned = false;
 };
-struct LiveDecompiled { std::string source, entry; uint32_t bytes = 0; uint64_t digest = 0; int liveId = 0; bool body = false; };
+struct LiveDecompiled { std::string source, entry, dataDir; uint32_t bytes = 0; uint64_t digest = 0; int liveId = 0; bool body = false; };
 bool ParseLiveRequest(std::string_view line, LiveRequest& out);
+// The decompile reply's dataDir from the process command line (`-game <path to data.win>`, quoted or
+// not, relative to the game folder or absolute) and the game folder: "." without -game, a
+// '/'-separated relative folder inside the game folder, or "" when it is outside or not plain ASCII.
+std::string DataDirFromCommandLine(std::wstring_view commandLine, std::wstring_view gameDir);
 std::string EncodeLiveResponse(const LiveResponse& value);
 // What the writer needs from the runtime. All calls are made on the game thread.
 struct LiveBackend {

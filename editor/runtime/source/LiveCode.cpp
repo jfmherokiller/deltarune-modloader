@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <vector>
 namespace RunnerEditor {
 namespace {
 bool Hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
@@ -53,13 +54,55 @@ bool ParseLiveRequest(std::string_view line, LiveRequest& out) {
     if(!Token(line,target)||!Token(line,source)||!line.empty()||!Field(target,q.target,256)||!Field(source,q.source,LiveSourceMax)||q.target.empty())return false;
     q.op=LiveOp::Apply;out=std::move(q);return true;
 }
+std::string DataDirFromCommandLine(std::wstring_view cmd, std::wstring_view gameDir) {
+    std::vector<std::wstring> args; std::wstring cur; bool quoted=false, any=false;
+    for(size_t i=0;i<cmd.size();++i) {
+        wchar_t c=cmd[i];
+        if(c==L'\\'&&i+1<cmd.size()&&cmd[i+1]==L'"'){cur+=L'"';++i;any=true;}
+        else if(c==L'"'){quoted=!quoted;any=true;}
+        else if(!quoted&&(c==L' '||c==L'\t')){if(any){args.push_back(cur);cur.clear();any=false;}}
+        else{cur+=c;any=true;}
+    }
+    if(any)args.push_back(cur);
+    auto lower=[](std::wstring s){for(auto& c:s)if(c>=L'A'&&c<=L'Z')c=wchar_t(c-L'A'+L'a');return s;};
+    std::wstring file;
+    for(size_t i=1;i+1<args.size();++i) if(lower(args[i])==L"-game"){file=args[i+1];break;}
+    if(file.empty())return ".";
+    for(auto& c:file)if(c==L'/')c=L'\\';
+    const size_t slash=file.rfind(L'\\');
+    std::wstring dir=slash==std::wstring::npos?L"":file.substr(0,slash);
+    const bool absolute=(dir.size()>=2&&dir[1]==L':')||(!dir.empty()&&dir[0]==L'\\');
+    if(absolute) {
+        std::wstring root(gameDir); for(auto& c:root)if(c==L'/')c=L'\\';
+        while(!root.empty()&&root.back()==L'\\')root.pop_back();
+        if(root.empty())return "";
+        if(lower(dir)==lower(root))return ".";
+        if(dir.size()<=root.size()||lower(dir.substr(0,root.size()))!=lower(root)||dir[root.size()]!=L'\\')return "";
+        dir=dir.substr(root.size()+1);
+    }
+    while(dir.size()>=2&&dir[0]==L'.'&&dir[1]==L'\\')dir=dir.substr(2);
+    if(dir.empty()||dir==L".")return ".";
+    std::string out;
+    size_t start=0;
+    while(start<=dir.size()) {
+        size_t end=dir.find(L'\\',start); if(end==std::wstring::npos)end=dir.size();
+        std::wstring part=dir.substr(start,end-start);
+        if(part.empty()||part==L"."||part==L".."||part.size()>64)return "";
+        for(wchar_t c:part) if(!((c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9')||c==L'_'||c==L'-'||c==L'.'||c==L' '))return "";
+        if(!out.empty())out+='/';
+        for(wchar_t c:part)out+=char(c);
+        start=end+1;
+    }
+    return out;
+}
 std::string EncodeLiveResponse(const LiveResponse& r) {
     std::string json="{\"protocol\":4,\"pid\":"+std::to_string(r.pid)+",\"op\":\""+Op(r.op)+"\",\"runnerType\":"+Json(r.runnerType)+
       ",\"liveCode\":"+(r.liveCode?"true":"false")+",\"request\":"+(r.requestId.empty()?"null":Json(r.requestId));
     if(r.op==LiveOp::Session) json+=",\"nonce\":"+(r.nonce.empty()?"null":Json(r.nonce));
     else json+=",\"id\":"+std::to_string(r.id)+",\"outcome\":"+Json(r.unknown?"unknown":r.applied?"applied":"rejected")+",\"duplicate\":"+(r.duplicate?"true":"false")+",\"code\":"+(r.code.empty()?"null":Json(r.code));
     if(r.op==LiveOp::Decompile) json+=",\"generated\":true,\"source\":"+(r.applied?Json(r.source):"null")+",\"entry\":"+(r.entry.empty()?"null":Json(r.entry))+
-        ",\"bytes\":"+std::to_string(r.bytes)+",\"digest\":"+(r.applied?Json(Hex64(r.digest)):"null")+",\"body\":"+(r.body?"true":"false")+",\"owned\":"+(r.owned?"true":"false");
+        ",\"bytes\":"+std::to_string(r.bytes)+",\"digest\":"+(r.applied?Json(Hex64(r.digest)):"null")+",\"body\":"+(r.body?"true":"false")+",\"owned\":"+(r.owned?"true":"false")+
+        ",\"dataDir\":"+(r.dataDir.empty()?"null":Json(r.dataDir));
     json+=",\"sampledAt\":"+std::to_string(r.sampledAt)+",\"error\":"+(r.error.empty()?"null":Json(Bounded(r.error)))+"}\n";
     return json.size()<=LiveMaxResponse?json:std::string{};
 }
@@ -105,7 +148,7 @@ LiveResponse LiveCodeWriter::Handle(RunnerType runner, const LiveRequest& q, uin
         LiveDecompiled d;
         if(!backend_.Decompile(q.target,d,err)){r.code="decompile";r.error=err.empty()?"Live decompilation failed":err;return r;}
         if(d.source.size()>LiveDecompileMax){r.code="tooLarge";r.error="The decompiled code is "+std::to_string(d.source.size())+" bytes, more than the "+std::to_string(LiveDecompileMax)+" Runner Studio shows";return r;}
-        r.applied=true;r.source=std::move(d.source);r.entry=std::move(d.entry);r.bytes=d.bytes;r.digest=d.digest;r.body=d.body;r.id=d.liveId;r.owned=d.liveId>0&&Owns(d.liveId);
+        r.applied=true;r.source=std::move(d.source);r.entry=std::move(d.entry);r.dataDir=std::move(d.dataDir);r.bytes=d.bytes;r.digest=d.digest;r.body=d.body;r.id=d.liveId;r.owned=d.liveId>0&&Owns(d.liveId);
         return r;
     }
     if(!r.liveCode){r.code="unavailable";r.error=ready.empty()?"Live code is unavailable":ready;Remember(r);return r;}

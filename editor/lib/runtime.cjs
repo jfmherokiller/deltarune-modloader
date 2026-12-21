@@ -419,6 +419,7 @@ async function confirmedLiveCommand(runtime, nonce, request, op, target, source,
 // Mirrors LiveCode.hpp: up to 256 KiB of GML, JSON-escaped at most 2x.
 const LIVE_DECOMPILE_MAX = 4 * LIVE_SOURCE_MAX, LIVE_DECOMPILE_FRAME_MAX = 2 * LIVE_DECOMPILE_MAX + 4096;
 const CODE_NAME = /^[A-Za-z0-9_@]{1,200}$/;
+const DATA_DIR = /^(?:\.|[A-Za-z0-9_-][A-Za-z0-9_ .-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9_ .-]{0,63}){0,3})$/;
 function validateDecompileReply(value, pid, request) {
   validateLiveReply(value, pid, request, ['decompile']);
   const ok = value.outcome === 'applied';
@@ -427,6 +428,8 @@ function validateDecompileReply(value, pid, request) {
       !(ok ? typeof value.source === 'string' && Buffer.byteLength(value.source) <= LIVE_DECOMPILE_MAX : value.source === null) ||
       !(ok ? typeof value.digest === 'string' && /^[0-9a-f]{16}$/.test(value.digest) : value.digest === null) ||
       !(value.entry === null || (typeof value.entry === 'string' && CODE_NAME.test(value.entry))) ||
+      // dataDir: the data.win folder relative to the game folder; absent from older bridges.
+      !(value.dataDir === undefined || value.dataDir === null || (typeof value.dataDir === 'string' && DATA_DIR.test(value.dataDir))) ||
       (value.owned && value.id < 1)) throw new Error('Invalid live decompile reply protocol/schema');
   return value;
 }
@@ -447,7 +450,7 @@ async function liveSession(runtime) {
   }, 'session\n');
 }
 module.exports = { discover, snapshot, inspect, registryDir, registryEntry, session, writeScalar, writeStatus, writeLine, liveSession, LIVE_SOURCE_MAX,
-  liveDecompile, LIVE_DECOMPILE_MAX,
+  liveDecompile, LIVE_DECOMPILE_MAX, DATA_DIR,
   liveApply: (runtime, nonce, request, target, source) => confirmedLiveCommand(runtime, nonce, request, 'apply', target, source),
   liveRevert: (runtime, nonce, request, id) => confirmedLiveCommand(runtime, nonce, request, 'revert', '', '', id),
   liveRelease: (runtime, nonce, request) => confirmedLiveCommand(runtime, nonce, request, 'release'),

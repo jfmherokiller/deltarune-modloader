@@ -70,6 +70,39 @@ app.whenReady().then(async () => {
   handle('workspace:index', () => current().index());
   handle('workspace:read', relative => current().read(relative));
   handle('workspace:save', (relative, text, revision) => current().save(relative, text, revision));
+  // Save to mod (decompiled live buffers): the user picks or creates the mod folder and the data.win
+  // folder inside it here, in the main process; the renderer only names the code entry.
+  let lastModsDir = null;
+  handle('workspace:saveToMod', async (entry, dataDir, text) => {
+    const saveToMod = require('./lib/save-to-mod.cjs');
+    const file = saveToMod.fileName(entry), choices = saveToMod.folderChoices(dataDir);
+    const picked = await dialog.showOpenDialog(window, {
+      title: `Save ${file} to mod: choose or create the mod folder`, buttonLabel: 'Use this mod folder',
+      defaultPath: workspace ? path.dirname(workspace.root) : lastModsDir || undefined,
+      properties: ['openDirectory', 'createDirectory', 'promptToCreate']
+    });
+    if (picked.canceled || !picked.filePaths[0]) return null;
+    let root = picked.filePaths[0];
+    await require('node:fs/promises').mkdir(root, { recursive: true });
+    if (process.platform !== 'win32') root = await require('node:fs/promises').realpath(root);
+    lastModsDir = path.dirname(root);
+    let choice = choices[0];
+    if (choices.length > 1) {
+      const answer = await dialog.showMessageBox(window, {
+        type: 'question', title: 'Save to mod', message: `Which data.win should ${path.basename(root)} change with ${file}?`,
+        detail: choices.map(c => `${c.label}: ${c.relative(file)}`).join('\n'),
+        buttons: [...choices.map(c => c.label), 'Cancel'], defaultId: 0, cancelId: choices.length
+      });
+      if (answer.response >= choices.length) return null;
+      choice = choices[answer.response];
+    }
+    const relative = choice.relative(file);
+    const result = await saveToMod.saveToMod(root, relative, text, async existing => (await dialog.showMessageBox(window, {
+      type: 'warning', title: 'Save to mod', message: `${existing} already exists in ${path.basename(root)}. Replace it?`,
+      buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1
+    })).response === 0);
+    return result && { ...result, root, mod: path.basename(root) };
+  });
   handle('workspace:search', query => current().search(query));
   handle('runtime:discover', () => require('./lib/runtime.cjs').discover());
   handle('runtime:snapshot', runtime => require('./lib/runtime.cjs').snapshot(runtime));
