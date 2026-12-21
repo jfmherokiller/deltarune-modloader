@@ -23,7 +23,9 @@ editor.session.setUseWorker(false);
 let writesEnabled=false, lastRuntimeSample=null;
 // Live replacements made through this connection: runner target -> {id, path}. One entry per
 // target: applying a buffer again replaces the previous replacement instead of stacking on it.
-let liveAuthorized=false, liveHeartbeatBusy=false, liveHeartbeatOk=0;
+// liveAuthorized: this connection holds a live-code session (nonce in the main process).
+// liveApplyConfirmed: the user confirmed Apply live; decompiling alone never implies it.
+let liveAuthorized=false, liveApplyConfirmed=false, liveHeartbeatBusy=false, liveHeartbeatOk=0;
 const liveApplied=new Map();
 const LIVE_LEASE_MS=5000; // LiveLeaseMilliseconds in editor/runtime/source/LiveCode.hpp
 function liveForDoc(doc) { return doc ? [...liveApplied].filter(([,entry])=>entry.path===doc.path) : []; }
@@ -32,7 +34,7 @@ function syncLiveControls() {
   $('#apply').disabled=!eligible;
   $('#revert-live').disabled=!(connectedRuntime && liveForDoc(active).length);
 }
-function forgetLive() { liveAuthorized=false; liveApplied.clear(); syncLiveControls(); }
+function forgetLive() { liveAuthorized=false; liveApplyConfirmed=false; liveApplied.clear(); syncLiveControls(); }
 function annotateLive(doc, line, message) {
   if(!doc?.session) return;
   doc.session.setAnnotations(line ? [{row:line-1, column:0, type:'error', text:message}] : []);
@@ -52,7 +54,7 @@ function setWritesEnabled(enabled) {
   if(!$('#runtime-explorer').hidden) $('#workspace-mode').textContent=runtimeWorkspaceMode();
   if(lastRuntimeSample) renderRuntimeDetails(lastRuntimeSample);
 }
-const runtimeExplorer=window.createRuntimeInspector(api,{onWriteStateChange:setWritesEnabled});
+const runtimeExplorer=window.createRuntimeInspector(api,{onWriteStateChange:setWritesEnabled,onDecompile:name=>decompileLive(name)});
 function showWorkspace(runtime) {
   $('#file-workspace').hidden=runtime; $('#runtime-explorer').hidden=!runtime;
   $('#workspace-mode').textContent=runtime ? runtimeWorkspaceMode() : 'Loose files';
@@ -72,6 +74,10 @@ function element(tag, text, className) {
   return node;
 }
 function shortName(file) { return file.object ? `${file.object} · ${file.event}` : file.name.replace(/^gml_GlobalScript_/,''); }
+// Decompiled live VM code (ROADMAP 68) lives in transient buffers: path "live:<pid>:<entry>", never a
+// workspace file. The label says it is generated from the running game's bytecode.
+const LIVE_LABEL='Decompiled live VM code';
+function tabName(doc) { return doc.transient ? `${doc.file.name.replace(/\.gml$/,'').replace(/^gml_(?:GlobalScript|Script)_/,'')} · live VM` : shortName(doc.file); }
 function dirty(doc) { return !!doc.session && doc.session.getValue() !== doc.saved; }
 function anyDirty() { return [...documents.values()].some(dirty); }
 function syncState() {
@@ -122,9 +128,10 @@ function renderTabs() {
   $('#tabs').replaceChildren();
   for(const doc of documents.values()) {
     const tab=element('div',undefined,`tab${active===doc ? ' active' : ''}`);
-    const button=element('button',`${dirty(doc) ? '● ' : ''}${shortName(doc.file)}`);
+    const button=element('button',`${dirty(doc) ? '● ' : ''}${tabName(doc)}`);
     button.setAttribute('role','tab'); button.setAttribute('aria-selected',String(active===doc));
-    button.title=doc.path; button.onclick=()=>activate(doc);
+    button.title=doc.transient ? `${LIVE_LABEL}: ${doc.live.entry} (process ${doc.live.pid}; not a workspace file)` : doc.path; button.onclick=()=>activate(doc);
+    if(doc.transient) tab.classList.add('transient');
     const close=element('button','×','close'); close.setAttribute('aria-label',`Close ${doc.file.name}`);
     close.onclick=()=>{
       if(dirty(doc) && !confirm(`Discard unsaved changes to ${doc.file.name}?`)) return;
@@ -147,6 +154,13 @@ function inspect(doc) {
   if(!doc) { panel.append(element('p','Select a resource to inspect its properties.','muted inset')); return; }
   const heading=element('div',undefined,'resource-title');
   heading.append(element('span',doc.file.kind.toUpperCase(),'kind-icon'),element('b',doc.file.object || doc.file.name)); panel.append(heading);
+  if(doc.transient) {
+    const l=doc.live;
+    properties(panel,[['Source',l.known ? 'Source applied live by this editor (retained text)' : `${LIVE_LABEL} (generated, not original source)`],['Process',l.pid],['Code entry',l.entry],
+      ['Bytecode',l.known ? '—' : `${l.bytes} bytes · xxh64 ${l.digest}`],['Live replacement',l.id ? `#${l.id}${l.owned ? ' (this editor session)' : ' (another plugin or session)'}` : 'none (game code)'],
+      ['File','Not a workspace file. Save writes only to a matching loose file in the open mod.']]);
+    if(!l.known) panel.append(element('p','Comments, formatting, macros, enum names and local names discarded by the compiler cannot be recovered. Apply live compiles this buffer in the game; Revert live restores the running code only.','muted inset'));
+  } else
   properties(panel,[['Scope',doc.file.chapter==='launcher' ? 'Root / game' : doc.file.chapter],['Resource',doc.file.kind],['File',doc.path],['Apply','Live replacement available only with a compatible runner']]);
   if(doc.session) {
     panel.append(element('div','Outline','section-label'));
@@ -167,7 +181,7 @@ function activate(doc) {
   $('#welcome').hidden=!!doc; $('#code-editor').hidden=!doc?.session;
   $('#asset-preview').hidden=!doc || !!doc.session;
   $('#event-strip').replaceChildren(); $('#event-strip').hidden=!doc?.file.object;
-  $('#document-path').textContent=doc?.path || 'No resource selected';
+  $('#document-path').textContent=doc?.transient ? `${doc.live.known ? 'Applied live source' : LIVE_LABEL} · ${doc.live.entry} · process ${doc.live.pid} · not saved` : doc?.path || 'No resource selected';
   if(doc?.file.object) for(const file of project.files.filter(file=>file.object===doc.file.object && file.chapter===doc.file.chapter)) {
     const button=element('button',file.event,file.path===doc.path ? 'active' : '');
     button.onclick=()=>openFile(file.path).catch(report); $('#event-strip').append(button);
@@ -211,9 +225,32 @@ function preview(doc) {
     host.append(element('p','Local preview only. Playback here does not trigger audio in the game.','muted'));
   }
 }
+// A transient (decompiled) buffer is saved only over the matching loose file of the open mod,
+// through the same revision-checked workspace save, after confirmation. It never creates files
+// and never touches data.win.
+function workspaceMatch(doc) {
+  const want=doc.file.name.toLowerCase();
+  return (project?.files || []).filter(file=>file.kind===doc.file.kind && file.path.split('/').pop().toLowerCase()===want);
+}
+async function saveTransient(doc) {
+  const matches=workspaceMatch(doc);
+  if(!project) throw new Error(`${LIVE_LABEL} is not a workspace file. Open the mod that should hold it, then Save again.`);
+  if(!matches.length) throw new Error(`No loose file named ${doc.file.name} in ${project.name}. Create it in the mod first; Runner Studio never saves decompiled code anywhere else.`);
+  if(matches.length>1) throw new Error(`Several loose files are named ${doc.file.name} (${matches.map(file=>file.path).join(', ')}); open the one to change and paste the code there.`);
+  const target=matches[0];
+  if(!confirm(`Replace the saved contents of ${target.path} with this ${doc.live.known ? 'applied live source' : 'decompiled live VM code'}? This only writes the loose file; the running game is not changed.`)) return;
+  const text=doc.session.getValue(), current=await api.read(target.path);
+  const result=await api.save(target.path,text,current.revision);
+  const open=documents.get(target.path);
+  if(open && !dirty(open)) { open.session.setValue(text); open.saved=text; }
+  if(open) open.revision=result.revision;
+  doc.saved=text; syncState();
+  log(`Saved ${LIVE_LABEL.toLowerCase()} buffer to ${target.path}. Not applied to the running game.`,'success');
+}
 async function save() {
   const doc=active;
   if(!doc?.session || !dirty(doc)) return;
+  if(doc.transient) { $('#save').disabled=true; try { await saveTransient(doc); } finally { syncState(); } return; }
   const text=doc.session.getValue(); $('#save').disabled=true;
   try {
     const result=await api.save(doc.path,text,doc.revision);
@@ -262,10 +299,13 @@ $('#apply').onclick=async()=>{
     let plan;
     try { plan=RunnerLiveSource.prepare(doc.file, doc.session.getValue()); }
     catch(error) { const line=RunnerLiveSource.errorLine(error.message); annotateLive(doc,line,error.message); throw new Error(`Apply live: ${error.message}`); }
-    if(!liveAuthorized) {
+    if(doc.transient && doc.live.runtimeId!==runtimeId(runtime))
+      throw new Error(`Apply live: this buffer was decompiled from process ${doc.live.pid}, not the connected process ${runtime.pid}. Decompile it again from this process.`);
+    if(!liveApplyConfirmed) {
       if(!confirm('Apply this buffer to the running game? It is compiled in the game and replaces the running code only; nothing is saved to disk. Disconnecting reverts it.')) return;
-      await api.authorizeLiveCode(runtime); liveAuthorized=true; liveHeartbeatOk=Date.now();
+      liveApplyConfirmed=true;
     }
+    await ensureLiveSession(runtime);
     const applied=[];
     for(const {target,source} of plan.targets) {
       const result=await api.applyLiveCode(runtime,target,source);
@@ -281,7 +321,8 @@ $('#apply').onclick=async()=>{
     annotateLive(doc,0);
     // The new replacements run now; drop the ones they supersede.
     const superseded=applied.map(({target})=>liveApplied.get(target)?.id).filter(Boolean);
-    for(const {target,id} of applied) liveApplied.set(target,{id,path:doc.path});
+    // The applied text is retained so Decompile live code can offer it instead of generated code.
+    for(const {target,id} of applied) liveApplied.set(target,{id,path:doc.path,file:doc.file,text:doc.session.getValue()});
     const failed=await revertLiveIds(runtime,superseded);
     if(failed.length) log(`Older live replacements could not be reverted (${failed.join('; ')}); they are reverted on disconnect.`,'error');
     log(`Applied live: ${applied.map(({target,id})=>`${target} (#${id})`).join(', ')}. Not saved to disk.`,'success');
@@ -304,6 +345,56 @@ $('#revert-live').onclick=async()=>{
   } catch(error) { report(error); }
   finally { setLiveBusy(false); syncLiveControls(); }
 };
+async function ensureLiveSession(runtime) {
+  if(liveAuthorized) return;
+  await api.authorizeLiveCode(runtime); liveAuthorized=true; liveHeartbeatOk=Date.now();
+}
+// What Apply live needs to know about a decompiled buffer: an object event is its whole body; a
+// script file (gml_GlobalScript_*) declares functions; a script entry or a live script body is a
+// pre-2.3 style body named after the script.
+function liveFile(entry, body) {
+  if(/^gml_Object_/.test(entry)) return {kind:'object',name:`${entry}.gml`};
+  if(/^gml_GlobalScript_/.test(entry) && !body) return {kind:'script',name:`${entry}.gml`};
+  return {kind:'script',name:`${entry.replace(/^gml_(?:Script|GlobalScript)_/,'')}.gml`};
+}
+function openTransient(runtime, live, text) {
+  const path=`live:${runtimeId(runtime)}:${live.entry}`, existing=documents.get(path);
+  if(existing && dirty(existing) && !confirm(`Replace your unsaved edits in the open ${LIVE_LABEL.toLowerCase()} buffer for ${live.entry}?`)) return false;
+  const doc={path,file:liveFile(live.entry,live.body),transient:true,saved:text,live:{...live,pid:runtime.pid,runtimeId:runtimeId(runtime)}};
+  doc.session=ace.createEditSession(text,'ace/mode/gml'); doc.session.setUseWorker(false); doc.session.setTabSize(4);
+  doc.session.on('change',()=>{ syncState(); if(active===doc) inspect(doc); });
+  documents.set(path,doc); activate(doc);
+  return true;
+}
+const scriptTarget=name=>/^gml_/.test(name) ? name : `gml_Script_${name}`;
+// Decompile live code (ROADMAP 68): the running VM's current bytecode for one script or code entry,
+// decompiled in the game. A failure leaves every open buffer as it was.
+let decompileBusy=false;
+async function decompileLive(name) {
+  if(decompileBusy || liveBusy) return;
+  const runtime=connectedRuntime, sample=lastRuntimeSample;
+  try {
+    if(!runtime || !sample) throw new Error('Connect to a runtime first.');
+    if(sample.runnerType!=='vm') throw new Error(sample.runnerType==='yyc' ? 'Decompile live code is VM-only: this game is YYC (compiled native code has no bytecode).' : 'Decompile live code needs the VM runner.');
+    if(!sample.capabilities?.liveCode) throw new Error('Decompile live code needs the in-game compiler, which is unavailable on this runner.');
+    const target=scriptTarget(name), known=liveApplied.get(target);
+    if(known?.text && confirm(`Runner Studio applied ${target} live (#${known.id}) in this session. Open the source you applied instead of decompiling the running bytecode?`)) {
+      const entry=known.file?.name ? known.file.name.replace(/\.gml$/,'') : target;
+      if(openTransient(runtime,{entry,target,known:true,id:known.id,owned:true,body:false,bytes:0,digest:''},known.text)) log(`Opened the source applied live to ${target} (#${known.id}).`,'success');
+      return;
+    }
+    if(!liveAuthorized && !confirm('Decompile live code reads the running game\'s VM bytecode over the live-code channel and decompiles it in the game. Nothing in the game is changed. Enable the live-code session for this connection?')) return;
+    decompileBusy=true; setLiveBusy(true);
+    await ensureLiveSession(runtime);
+    const result=await api.decompileLiveCode(runtime,target);
+    if(runtime!==connectedRuntime) throw new Error('The connection changed while decompiling; nothing was opened.');
+    if(result.outcome!=='applied') throw new Error(`Decompile live code ${target}: ${result.error || 'refused'}`);
+    const live={entry:result.entry || target,target,known:false,id:result.id,owned:result.owned,body:result.body,bytes:result.bytes,digest:result.digest};
+    if(openTransient(runtime,live,result.source))
+      log(`${LIVE_LABEL}: ${live.entry} (${result.bytes} bytes${result.id ? `, live replacement #${result.id}` : ''}). Generated from bytecode; not original source and not saved.`,'success');
+  } catch(error) { report(error); }
+  finally { if(decompileBusy) { decompileBusy=false; setLiveBusy(false); } }
+}
 $('#scope').onchange=renderTree; $('#resource-filter').oninput=renderTree;
 function showOutput(results) {
   $('#log').hidden=results; $('#results').hidden=!results;

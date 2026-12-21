@@ -31,7 +31,8 @@
     <section id="runtime-script-panel" class="runtime-field-panel" aria-label="Script call counts" hidden>
       <div class="explorer-actions"><h2>Script call counts</h2></div>
       <label class="explorer-filter">Filter scripts<input id="runtime-script-filter" type="search" aria-label="Filter scripts" placeholder="Script name…"></label>
-      <div class="runtime-table-scroll"><table id="runtime-scripts"><thead><tr><th scope="col"><button data-sort="name">Name</button></th><th scope="col"><button data-sort="calls">Calls</button></th><th scope="col">Native address</th></tr></thead><tbody></tbody></table></div>
+      <form id="runtime-decompile-form" class="explorer-filter" hidden><label>Decompile live code (script or code entry)<input id="runtime-decompile-target" aria-label="Code entry to decompile" placeholder="gml_Object_obj_example_Step_0 or gml_Script_scr_example" maxlength="200"></label><button id="runtime-decompile-submit" type="submit">Decompile live code</button><small id="runtime-decompile-note" class="muted"></small></form>
+      <div class="runtime-table-scroll"><table id="runtime-scripts"><thead><tr><th scope="col"><button data-sort="name">Name</button></th><th scope="col"><button data-sort="calls">Calls</button></th><th scope="col">Native address</th><th scope="col">Live code</th></tr></thead><tbody></tbody></table></div>
       <p id="runtime-script-status" class="muted" role="status"></p>
     </section>
     <section id="runtime-field-panel" class="runtime-field-panel" aria-label="Typed runtime fields">

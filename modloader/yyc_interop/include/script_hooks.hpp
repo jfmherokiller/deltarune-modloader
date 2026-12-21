@@ -80,7 +80,7 @@ namespace gm
 	// observers, post-hooks and replacements (gmlrt::ApplyLive of a script) always find one.
 	constexpr size_t MaxYycCounted = 64;
 	constexpr const char* InterfaceName = "GmScriptHooks";
-	constexpr short InterfaceMajor = 1, InterfaceMinor = 3;
+	constexpr short InterfaceMajor = 1, InterfaceMinor = 4;
 
 	// Counting is opt-in because a full VM observer has a cost on every script call. The
 	// snapshot callback is invoked on the game thread and its name is valid only for that call.
@@ -105,6 +105,9 @@ namespace gm
 		virtual Aurie::AurieStatus EnableCallCounting() = 0;
 		virtual Aurie::AurieStatus ResetCallCounts() = 0;
 		virtual Aurie::AurieStatus VisitCallCounts(CallCountVisitor fn, void* user) = 0;
+		// 1.4: how many replacements (Replace) `name` has, by every plugin. Live decompilation
+		// (ROADMAP 68) refuses a script whose running code is a native replacement.
+		virtual Aurie::AurieStatus ReplacementCount(const char* name, size_t& count) = 0;
 	};
 
 	namespace detail
@@ -376,6 +379,24 @@ namespace gm
 			return Aurie::AURIE_SUCCESS;
 		}
 
+		inline Aurie::AurieStatus LocalReplacementCount(std::string_view name, size_t& count)
+		{
+			count = 0;
+			State& s = S();
+			if (s.runner == Runner::VM)
+			{
+				if (!yyc::vm::Find(name)) return Aurie::AURIE_OBJECT_NOT_FOUND;
+				count = yyc::vm::ReplacementCount(name);
+				return Aurie::AURIE_SUCCESS;
+			}
+			if (s.runner != Runner::YYC) return Aurie::AURIE_MODULE_INITIALIZATION_FAILED;
+			const yyc::Function* f = FindYycScript(name);
+			if (!f) return Aurie::AURIE_OBJECT_NOT_FOUND;
+			for (size_t i = 0; i < s.used; i++)
+				if (s.slots[i].code == f->code) count = s.slots[i].replace.live;
+			return Aurie::AURIE_SUCCESS;
+		}
+
 		struct LocalHooks final : ScriptHooksInterface
 		{
 			Aurie::AurieStatus Create() override { return Aurie::AURIE_SUCCESS; }
@@ -412,6 +433,7 @@ namespace gm
 			Aurie::AurieStatus EnableCallCounting() override { return LocalEnableCallCounting(); }
 			Aurie::AurieStatus ResetCallCounts() override { return LocalResetCallCounts(); }
 			Aurie::AurieStatus VisitCallCounts(CallCountVisitor fn, void* user) override { return LocalVisitCallCounts(fn, user); }
+			Aurie::AurieStatus ReplacementCount(const char* name, size_t& count) override { return LocalReplacementCount(name ? name : "", count); }
 		};
 		inline LocalHooks& Local() { static LocalHooks h; return h; }
 
@@ -433,6 +455,12 @@ namespace gm
 		{
 			State& s = S();
 			return s.shared && s.sharedMinor >= 3 ? s.shared : nullptr;
+		}
+		// The shared interface if it reports replacement counts (1.4+), else nullptr.
+		inline ScriptHooksInterface* SharedWithReplacementCount()
+		{
+			State& s = S();
+			return s.shared && s.sharedMinor >= 4 ? s.shared : nullptr;
 		}
 	}
 
@@ -496,6 +524,18 @@ namespace gm
 	{
 		auto* h = detail::SharedWithCallCounts();
 		return h ? h->VisitCallCounts(fn, user) : Aurie::AURIE_NOT_IMPLEMENTED;
+	}
+
+	// Live replacements of script `name` by every plugin (`count`). AURIE_NOT_IMPLEMENTED when
+	// the shared hooks predate 1.4 (the count is then unknown), AURIE_OBJECT_NOT_FOUND for no
+	// such script.
+	inline Aurie::AurieStatus ReplacementCount(std::string_view name, size_t& count)
+	{
+		count = 0;
+		if (!detail::S().shared)
+			return Aurie::AURIE_MODULE_INITIALIZATION_FAILED;
+		auto* h = detail::SharedWithReplacementCount();
+		return h ? h->ReplacementCount(std::string(name).c_str(), count) : Aurie::AURIE_NOT_IMPLEMENTED;
 	}
 
 	// Calls `fn` before every call of `name`, or of every script when `name` is empty (VM only).

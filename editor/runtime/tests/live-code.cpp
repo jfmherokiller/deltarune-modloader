@@ -22,6 +22,16 @@ struct FakeBackend final : LiveBackend {
         if (!active.erase(id)) { err = "no such replacement"; return false; }
         reverted.push_back(id); return true;
     }
+    // SYNTHETIC decompiler: a code entry decompiles to fixed text; a live-replaced target reports the id.
+    size_t decompiles = 0; std::string decompileSource = "x += 1;\n";
+    bool Decompile(const std::string& target, LiveDecompiled& out, std::string& err) override {
+        ++decompiles;
+        if (target == "gml_Script_native") { err = "gml_Script_native is replaced by native code from another plugin"; return false; }
+        if (target == "gml_Object_obj_bad_Step_0") { err = "gml_Object_obj_bad_Step_0: bytecode at word 3: branch target outside the code"; return false; }
+        out.source = decompileSource; out.entry = target; out.bytes = 24; out.digest = 0x0123456789abcdefull;
+        for (auto& [id, t] : active) if (t == target) { out.liveId = id; out.body = true; }
+        return true;
+    }
 };
 static const std::string N(32, 'a');
 static LiveRequest Req(const std::string& line) { LiveRequest q; CHECK(ParseLiveRequest(line, q)); return q; }
@@ -115,6 +125,51 @@ int main() {
     r = w.Handle(RunnerType::VM, Req("apply " + N + " full =t =x\n"), now);
     CHECK(!r.applied && r.code == "limit" && fake.applies == before);
     w.RevertAll(); CHECK(w.Active() == 0 && fake.active.size() == 1);
-    puts("SYNTHETIC live-code tests passed: parser, nonce, dedupe/status, compile errors, bounded replies, owned reverts, release order, lease, unavailable compiler, limit");
+    // Decompile (ROADMAP 68): read-only, VM only, nonce-checked, never remembered, large replies fit.
+    CHECK(ParseLiveRequest("decompile " + N + " k1 =gml_Object_obj_x_Step_0\n", q) && q.op == LiveOp::Decompile && q.target == "gml_Object_obj_x_Step_0");
+    for (const std::string& bad : std::vector<std::string>{"decompile " + N + " k1\n", "decompile " + N + " k1 =a =b\n", "decompile " + N + " k1 =a%20b\n",
+            "decompile " + N + " k1 =a.b\n", "decompile " + N + " k1 =\n", "decompile " + N + " k1 =a%2Fb\n"})
+        CHECK(!ParseLiveRequest(bad, q));
+    fake.active.clear(); fake.next = 0;
+    LiveCodeWriter d(N, fake);
+    r = d.Handle(RunnerType::VM, Req("decompile " + std::string(32, 'c') + " k1 =gml_Object_obj_x_Step_0\n"), now);
+    CHECK(!r.applied && r.code == "session" && fake.decompiles == 0);
+    r = d.Handle(RunnerType::YYC, Req("decompile " + N + " k2 =gml_Object_obj_x_Step_0\n"), now);
+    CHECK(!r.applied && r.code == "unsupported" && Has(r.error, "YYC") && fake.decompiles == 0);
+    r = d.Handle(RunnerType::VM, Req("decompile " + N + " k3 =gml_Object_obj_x_Step_0\n"), now);
+    json = EncodeLiveResponse(r);
+    CHECK(r.applied && r.source == "x += 1;\n" && r.id == 0 && !r.owned && fake.decompiles == 1);
+    CHECK(Has(json, "\"op\":\"decompile\"") && Has(json, "\"generated\":true") && Has(json, "\"source\":\"x += 1;\\n\"") && Has(json, "\"digest\":\"0123456789abcdef\"") && Has(json, "\"bytes\":24"));
+    r = d.Handle(RunnerType::VM, Req("status " + N + " k3\n"), now);
+    CHECK(r.unknown && r.code == "notFound");   // not remembered
+    r = d.Handle(RunnerType::VM, Req("decompile " + N + " k3 =gml_Object_obj_x_Step_0\n"), now);
+    CHECK(r.applied && !r.duplicate && fake.decompiles == 2);
+    r = d.Handle(RunnerType::VM, Req("decompile " + N + " k4 =gml_Object_obj_bad_Step_0\n"), now);
+    json = EncodeLiveResponse(r);
+    CHECK(!r.applied && r.code == "decompile" && Has(r.error, "branch target") && Has(json, "\"source\":null"));
+    r = d.Handle(RunnerType::VM, Req("decompile " + N + " k5 =gml_Script_native\n"), now);
+    CHECK(!r.applied && Has(r.error, "native code"));
+    // Showing a live replacement: owned when this session applied it, not when another session did.
+    r = d.Handle(RunnerType::VM, Req("apply " + N + " k6 =gml_Script_scr_a =return%201%3B\n"), now);
+    const int mine = r.id;
+    r = d.Handle(RunnerType::VM, Req("decompile " + N + " k7 =gml_Script_scr_a\n"), now);
+    CHECK(r.applied && r.id == mine && r.owned && r.body && Has(EncodeLiveResponse(r), "\"owned\":true"));
+    fake.active[99] = "gml_Script_scr_b";
+    r = d.Handle(RunnerType::VM, Req("decompile " + N + " k8 =gml_Script_scr_b\n"), now);
+    CHECK(r.applied && r.id == 99 && !r.owned);
+    // Large output: everything up to LiveDecompileMax fits even when every byte needs escaping.
+    fake.decompileSource = std::string(LiveDecompileMax, '"');
+    r = d.Handle(RunnerType::VM, Req("decompile " + N + " k9 =gml_Object_obj_x_Step_0\n"), now);
+    json = EncodeLiveResponse(r);
+    CHECK(r.applied && !json.empty() && json.size() <= LiveMaxResponse);
+    fake.decompileSource = std::string(LiveDecompileMax + 1, 'x');
+    r = d.Handle(RunnerType::VM, Req("decompile " + N + " k10 =gml_Object_obj_x_Step_0\n"), now);
+    CHECK(!r.applied && r.code == "tooLarge" && r.source.empty());
+    fake.ready = false; fake.readyError = "compiler starting";
+    r = d.Handle(RunnerType::VM, Req("decompile " + N + " k11 =gml_Object_obj_x_Step_0\n"), now);
+    CHECK(!r.applied && r.code == "unavailable");
+    fake.ready = true;
+    d.RevertAll();
+    puts("SYNTHETIC live-code tests passed: parser, nonce, dedupe/status, compile errors, bounded replies, owned reverts, release order, lease, unavailable compiler, limit, decompile");
     return 0;
 }

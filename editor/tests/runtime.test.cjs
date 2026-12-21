@@ -124,6 +124,32 @@ test('live-code apply reconciles a lost reply by request status and never re-app
     assert.equal(commands.at(-1), `status ${'a'.repeat(32)} lost-1\n`);
   });
 });
+test('live decompile is read-only, validates its reply and accepts large generated text (SYNTHETIC)', async () => {
+  const runtime = require(runtimePath); const commands = [];
+  const base = {protocol:4,pid:process.pid,op:'decompile',id:0,liveCode:true,runnerType:'vm',outcome:'applied',duplicate:false,code:null,
+    generated:true,entry:'gml_Object_obj_x_Step_0',bytes:64,digest:'00112233aabbccdd',body:false,owned:false,sampledAt:Date.now(),error:null};
+  const big = '"\\'.repeat(runtime.LIVE_DECOMPILE_MAX / 2);   // every byte escaped: the largest frame
+  let reply = null;
+  await serve('live', process.pid, socket => { let line = ''; socket.on('data', bytes => {
+    line += bytes.toString('utf8'); if (!line.endsWith('\n')) return;
+    commands.push(line); const request = line.split(' ')[2];
+    socket.end(JSON.stringify({...base, request, ...reply}) + '\n');
+  }); }, async () => {
+    reply = {source:big};
+    const ok = await runtime.liveDecompile(process.pid, 'a'.repeat(32), 'd-1', 'gml_Object_obj_x_Step_0');
+    assert.equal(ok.source, big); assert.equal(ok.generated, true);
+    assert.equal(commands.at(-1), `decompile ${'a'.repeat(32)} d-1 =gml_Object_obj_x_Step_0\n`);
+    reply = {outcome:'rejected',code:'decompile',source:null,digest:null,error:'bytecode at word 3: branch target outside the code'};
+    assert.match((await runtime.liveDecompile(process.pid, 'a'.repeat(32), 'd-2', 'gml_Object_obj_x_Step_0')).error, /branch target/);
+    for (const bad of [{generated:false,source:'x'}, {source:null}, {source:'x',digest:'nothex'}, {source:'x',owned:true,id:0}, {source:'x',entry:'../x'}, {source:'x'.repeat(runtime.LIVE_DECOMPILE_MAX + 1)}]) {
+      reply = bad;
+      await assert.rejects(runtime.liveDecompile(process.pid, 'a'.repeat(32), 'd-3', 'gml_Object_obj_x_Step_0'), JSON.stringify(bad).slice(0, 60));
+    }
+  });
+  // Targets are names, never addresses or paths: refused before anything is sent.
+  for (const target of ['', 'a b', '../x', 'x'.repeat(201), 'gml_Object_x\n'])
+    await assert.rejects(runtime.liveDecompile(process.pid, 'a'.repeat(32), 'd-4', target), /Invalid decompile target/);
+});
 test('rejects nonnumeric and out-of-range PID before opening any pipe', async () => {
   const runtime = require(runtimePath);
   for (const pid of [0, -1, 1.5, '123', '../remote', NaN, 4294967296]) {

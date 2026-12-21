@@ -117,7 +117,16 @@ revert    <nonce> <request id> <replacement id>
 release   <nonce> <request id>                           revert everything this session applied
 heartbeat <nonce> <request id>                           renew the five-second lease
 status    <nonce> <request id>                           the recorded result of an earlier request
+decompile <nonce> <request id> =<script or gml_* name>   read-only: the GML the VM runs now (ROADMAP 68)
 ```
+
+`decompile` (VM only; YYC answers `code:"unsupported"`) calls `gmlrt::DecompileLive` on the game
+thread and adds `generated:true`, `source` (at most 256 KiB of GML, else `code:"tooLarge"`),
+`entry` (the code entry decompiled: a script's `gml_GlobalScript_*` file, or a live body), `bytes`
+and `digest` (length and xxh64 of the copied bytecode), `id` (the live replacement it shows, 0 =
+game code), `owned` (applied by this session) and `body`. It is never remembered for `status` and
+repeating it is harmless; replies can reach `LiveMaxResponse` (516 KiB). Mappings and refusals:
+`../ARCHITECTURE.md`, "Live VM decompilation".
 
 There is no eval: the target must be an existing script (`gml_Script_<name>`) or `gml_*` code
 entry, compiled in the game (`gmlrt::ApplyLive`) and replaced in place (ROADMAP 42). The nonce

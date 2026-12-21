@@ -108,6 +108,13 @@ app.whenReady().then(async () => {
     const nonce=liveSessions.get(runtimeKey(runtime)); if(!nonce) throw new Error('Live code is not enabled for this process.');
     return require('./lib/runtime.cjs').liveRevert(runtime,nonce,require('node:crypto').randomUUID(),id);
   });
+  // Read-only, but on the same authorized live channel (the Enable live code session).
+  handle('runtime:decompileLiveCode', async (runtime,target) => {
+    const key=runtimeKey(runtime), nonce=liveSessions.get(key); if(!nonce) throw new Error('Live code is not enabled for this process.');
+    const result=await require('./lib/runtime.cjs').liveDecompile(runtime,nonce,require('node:crypto').randomUUID(),target);
+    if(result.code === 'session') liveSessions.delete(key);
+    return result;
+  });
   handle('runtime:heartbeatLiveCode', async runtime => {
     const key=runtimeKey(runtime), nonce=liveSessions.get(key); if(!nonce) throw new Error('Live code is not enabled for this process.');
     const result=await require('./lib/runtime.cjs').liveHeartbeat(runtime,nonce,require('node:crypto').randomUUID());

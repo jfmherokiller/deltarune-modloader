@@ -38,6 +38,83 @@ public sealed class GmlObject
 
     static string Escape(string s) => s.Replace("\\", "\\\\").Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t");
 
+    static string Unescape(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (s[i] != '\\' || i + 1 == s.Length) { sb.Append(s[i]); continue; }
+            char c = s[++i];
+            sb.Append(c == 'n' ? '\n' : c == 'r' ? '\r' : c == 't' ? '\t' : c);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Parses the text form (<see cref="ToText"/>; the same grammar as gmlo::Parse in
+    /// modloader/include/gmlo_object.hpp, which also writes objects unlinked from a running game).
+    /// Every relocation and child must lie inside the code; anything malformed throws.
+    /// </summary>
+    public static GmlObject Parse(string text)
+    {
+        var obj = new GmlObject();
+        var code = new List<uint>();
+        bool header = false, end = false;
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line.Length == 0) continue;
+            if (end) break;
+            int sp = line.IndexOf(' ');
+            string key = sp < 0 ? line : line[..sp], rest = sp < 0 ? "" : line[(sp + 1)..];
+            if (key == "GMLO") { header = rest is "1" or "2"; if (!header) throw new InvalidDataException("unsupported GMLO version " + rest); continue; }
+            if (!header) throw new InvalidDataException("missing GMLO header");
+            switch (key)
+            {
+                case "name": obj.Name = rest; break;
+                case "locals": obj.Locals = uint.Parse(rest, System.Globalization.CultureInfo.InvariantCulture); break;
+                case "args": obj.Args = uint.Parse(rest, System.Globalization.CultureInfo.InvariantCulture); break;
+                case "local": obj.LocalNames.Add(rest); break;
+                case "code":
+                    foreach (var w in rest.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                        code.Add(uint.Parse(w, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture));
+                    break;
+                case "reloc":
+                {
+                    var f = rest.Split(' ', 3);
+                    if (f.Length < 3) throw new InvalidDataException("bad reloc: " + line);
+                    int offset = int.Parse(f[0], System.Globalization.CultureInfo.InvariantCulture);
+                    if (f[1] == "var")
+                    {
+                        var v = f[2].Split(' ', 2);
+                        if (v.Length < 2) throw new InvalidDataException("bad var reloc: " + line);
+                        obj.Relocs.Add(new Reloc(offset, "var", v[1], int.Parse(v[0], System.Globalization.CultureInfo.InvariantCulture)));
+                    }
+                    else if (f[1] is "func" or "string") obj.Relocs.Add(new Reloc(offset, f[1], Unescape(f[2])));
+                    else throw new InvalidDataException("unknown reloc kind " + f[1]);
+                    break;
+                }
+                case "child":
+                {
+                    var f = rest.Split(' ');
+                    if (f.Length != 5) throw new InvalidDataException("bad child: " + line);
+                    var u = f.Take(4).Select(x => uint.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                    obj.Children.Add(new Child(f[4], (int)u[0], u[1], u[2], u[3] != 0));
+                    break;
+                }
+                case "end": end = true; break;
+            }
+        }
+        if (!end) throw new InvalidDataException("missing end");
+        obj.Code = new byte[code.Count * 4];
+        for (int i = 0; i < code.Count; i++) BitConverter.TryWriteBytes(obj.Code.AsSpan(i * 4), code[i]);
+        foreach (var r in obj.Relocs)
+            if (r.Offset < 0 || r.Offset % 4 != 0 || r.Offset / 4 + 1 >= code.Count) throw new InvalidDataException($"reloc at {r.Offset} outside the code");
+        foreach (var c in obj.Children)
+            if (c.Offset < 0 || c.Offset % 4 != 0 || c.Offset / 4 >= code.Count) throw new InvalidDataException("child outside the code: " + c.Name);
+        return obj;
+    }
+
     /// <summary>Text form: one record per line, see compiler/RUNTIME_COMPILER.md ("Linkable objects").</summary>
     public string ToText()
     {

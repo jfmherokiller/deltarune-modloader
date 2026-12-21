@@ -428,6 +428,25 @@ Rules:
   and the editor marks it.
 - `liveAssets` remains false (separate card t_d740db12).
 
+### Decompile live code (ROADMAP 68, t_2d58092d)
+
+A read-only `decompile <nonce> <request> =<script or gml_* name>` on the same channel and session
+(the first decompile asks for the live-code session with its own dialog; it does not count as
+the Apply live confirmation). VM only: on YYC the bridge answers `unsupported` and the Scripts tab
+shows why, without changing any capability. Replies are never remembered for `status` (they can
+be 256 KiB and repeating one is harmless). The editor opens the GML in a transient buffer labelled
+**Decompiled live VM code**; Apply live/Revert live work on it as on any event or script buffer,
+Save writes only over a matching loose file after confirmation, and code applied by this editor
+offers the retained text instead of decompiling. Architecture and name provenance:
+[`ARCHITECTURE.md`](ARCHITECTURE.md#live-vm-decompilation-roadmap-68).
+
+Verification so far is synthetic (unlink round trip and malformed buffers, decompile → recompile
+equivalence, protocol and UI tests). **Live check pending** (acceptance item 6): on DELTARUNE,
+decompile a vanilla script, a loose-GML replacement and a Runner Studio live replacement; edit a
+harmless statement, Apply live, observe it, Revert, confirm the original behaviour; on Dwarf Eats
+Mountain confirm the unsupported message. Back up the install first and restore + diff it
+afterwards, as for Tier E.
+
 ### Tier E verification (2026-12-19, t_fbc59e3f)
 
 `editor/tests/live/apply-live.cjs` drives the real Runner Studio UI against a running game: a

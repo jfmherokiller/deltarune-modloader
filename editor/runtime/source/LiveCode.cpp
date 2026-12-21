@@ -26,7 +26,10 @@ bool Field(std::string_view token, std::string& out, size_t max) {
 bool Token(std::string_view& line, std::string_view& out) { if(line.empty()) return false; auto n=line.find(' '); out=line.substr(0,n); line=n==std::string_view::npos?std::string_view{}:line.substr(n+1); return !out.empty() && (n==std::string_view::npos||!line.empty()); }
 bool Same(std::string_view a, std::string_view b) { if(a.size()!=b.size()||a.empty()) return false; unsigned char d=0; for(size_t i=0;i<a.size();++i)d|=a[i]^b[i];return !d; }
 std::string Json(std::string_view s) { std::string r="\""; for(unsigned char c:s) { if(c=='"')r+="\\\""; else if(c=='\\')r+="\\\\"; else if(c=='\n')r+="\\n"; else if(c=='\r')r+="\\r"; else if(c=='\t')r+="\\t"; else if(c<32) r+="?"; else r+=char(c); } return r+'"'; }
-const char* Op(LiveOp o) { return o==LiveOp::Session?"session":o==LiveOp::Apply?"apply":o==LiveOp::Revert?"revert":o==LiveOp::Release?"release":o==LiveOp::Heartbeat?"heartbeat":"status"; }
+const char* Op(LiveOp o) { return o==LiveOp::Session?"session":o==LiveOp::Apply?"apply":o==LiveOp::Revert?"revert":o==LiveOp::Release?"release":o==LiveOp::Heartbeat?"heartbeat":o==LiveOp::Decompile?"decompile":"status"; }
+// Script and code entry names (gml_Script_x, gml_Object_obj_Step_0, scr_x).
+bool CodeName(std::string_view s) { return !s.empty() && s.size() <= 200 && std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum((unsigned char)c) || c == '_' || c == '@'; }); }
+std::string Hex64(uint64_t v) { static const char* d = "0123456789abcdef"; std::string r(16, '0'); for (int i = 15; i >= 0; --i, v >>= 4) r[i] = d[v & 15]; return r; }
 // Cuts compiler output to LiveErrorMax bytes on a UTF-8 boundary (the editor decodes strictly).
 std::string Bounded(std::string text) {
     if (text.size() <= LiveErrorMax) return text;
@@ -45,6 +48,7 @@ bool ParseLiveRequest(std::string_view line, LiveRequest& out) {
     q.nonce=nonce;q.requestId=id;
     if(op=="release" || op=="heartbeat" || op=="status") {if(!line.empty())return false;q.op=op=="release"?LiveOp::Release:op=="heartbeat"?LiveOp::Heartbeat:LiveOp::Status;out=std::move(q);return true;}
     if(op=="revert") { std::string_view n; if(!Token(line,n)||!line.empty())return false; int x=0; auto r=std::from_chars(n.data(),n.data()+n.size(),x);if(r.ec!=std::errc{}||r.ptr!=n.data()+n.size()||x<1)return false;q.op=LiveOp::Revert;q.id=x;out=std::move(q);return true; }
+    if(op=="decompile") { std::string_view target; if(!Token(line,target)||!line.empty()||!Field(target,q.target,256)||!CodeName(q.target))return false; q.op=LiveOp::Decompile;out=std::move(q);return true; }
     if(op!="apply")return false; std::string_view target,source;
     if(!Token(line,target)||!Token(line,source)||!line.empty()||!Field(target,q.target,256)||!Field(source,q.source,LiveSourceMax)||q.target.empty())return false;
     q.op=LiveOp::Apply;out=std::move(q);return true;
@@ -54,6 +58,8 @@ std::string EncodeLiveResponse(const LiveResponse& r) {
       ",\"liveCode\":"+(r.liveCode?"true":"false")+",\"request\":"+(r.requestId.empty()?"null":Json(r.requestId));
     if(r.op==LiveOp::Session) json+=",\"nonce\":"+(r.nonce.empty()?"null":Json(r.nonce));
     else json+=",\"id\":"+std::to_string(r.id)+",\"outcome\":"+Json(r.unknown?"unknown":r.applied?"applied":"rejected")+",\"duplicate\":"+(r.duplicate?"true":"false")+",\"code\":"+(r.code.empty()?"null":Json(r.code));
+    if(r.op==LiveOp::Decompile) json+=",\"generated\":true,\"source\":"+(r.applied?Json(r.source):"null")+",\"entry\":"+(r.entry.empty()?"null":Json(r.entry))+
+        ",\"bytes\":"+std::to_string(r.bytes)+",\"digest\":"+(r.applied?Json(Hex64(r.digest)):"null")+",\"body\":"+(r.body?"true":"false")+",\"owned\":"+(r.owned?"true":"false");
     json+=",\"sampledAt\":"+std::to_string(r.sampledAt)+",\"error\":"+(r.error.empty()?"null":Json(Bounded(r.error)))+"}\n";
     return json.size()<=LiveMaxResponse?json:std::string{};
 }
@@ -92,6 +98,16 @@ LiveResponse LiveCodeWriter::Handle(RunnerType runner, const LiveRequest& q, uin
         Remember(r);return r;
     }
     if(q.op==LiveOp::Heartbeat){leaseHeartbeat_=now;r.applied=true;Remember(r);return r;}
+    if(q.op==LiveOp::Decompile){
+        // Read-only and not remembered. YYC game code is native: refused before the runtime is asked.
+        if(runner!=RunnerType::VM){r.code="unsupported";r.error=runner==RunnerType::YYC?"Live decompilation needs the VM runner; this game is YYC (compiled native code has no bytecode)":"Live decompilation needs the VM runner; the runner type is not known yet";return r;}
+        if(!r.liveCode){r.code="unavailable";r.error=ready.empty()?"Live code is unavailable":ready;return r;}
+        LiveDecompiled d;
+        if(!backend_.Decompile(q.target,d,err)){r.code="decompile";r.error=err.empty()?"Live decompilation failed":err;return r;}
+        if(d.source.size()>LiveDecompileMax){r.code="tooLarge";r.error="The decompiled code is "+std::to_string(d.source.size())+" bytes, more than the "+std::to_string(LiveDecompileMax)+" Runner Studio shows";return r;}
+        r.applied=true;r.source=std::move(d.source);r.entry=std::move(d.entry);r.bytes=d.bytes;r.digest=d.digest;r.body=d.body;r.id=d.liveId;r.owned=d.liveId>0&&Owns(d.liveId);
+        return r;
+    }
     if(!r.liveCode){r.code="unavailable";r.error=ready.empty()?"Live code is unavailable":ready;Remember(r);return r;}
     if(replacementCount_>=replacements_.size()){r.code="limit";r.error="Too many live replacements in this session; revert some first";Remember(r);return r;}
     r.id=backend_.Apply(q.target,q.source,err); r.applied=r.id>0;

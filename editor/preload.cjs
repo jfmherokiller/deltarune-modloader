@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('editorAPI', {
   write: (pid, field) => ipcRenderer.invoke('runtime:write', pid, field),
   authorizeLiveCode: pid => ipcRenderer.invoke('runtime:authorizeLiveCode', pid),
   applyLiveCode: (pid, target, source) => ipcRenderer.invoke('runtime:applyLiveCode', pid, target, source),
+  decompileLiveCode: (pid, target) => ipcRenderer.invoke('runtime:decompileLiveCode', pid, target),
   revertLiveCode: (pid, id) => ipcRenderer.invoke('runtime:revertLiveCode', pid, id),
   heartbeatLiveCode: pid => ipcRenderer.invoke('runtime:heartbeatLiveCode', pid),
   releaseLiveCode: pid => ipcRenderer.invoke('runtime:releaseLiveCode', pid)

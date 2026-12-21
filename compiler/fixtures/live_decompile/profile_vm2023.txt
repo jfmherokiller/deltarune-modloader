@@ -1,0 +1,12 @@
+GMLPROFILE 1
+source synthetic
+version 2023 6 0 0 2
+bytecode 17
+shortcircuit 1
+cow 0
+codelocals 1
+yyc 0
+name SYNTHETIC_DECOMPILE
+displayname Synthetic decompile fixture
+audiogroup audiogroup_default
+audiogroup audiogroup_fixture_sfx

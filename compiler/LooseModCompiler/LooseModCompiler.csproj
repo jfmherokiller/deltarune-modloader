@@ -44,6 +44,8 @@
     <Compile Include="../GmlObjectCompiler/GmlObject.cs" Link="GmlObject.cs" />
     <!-- compile context from the running game (RuntimeExports.SetLiveContext / CompileLive, ROADMAP 44) -->
     <Compile Include="../GmlObjectCompiler/LiveContext.cs" Link="LiveContext.cs" />
+    <!-- live VM decompilation (RuntimeExports.DecompileLive, ROADMAP 68) -->
+    <Compile Include="../GmlObjectCompiler/ObjectDecompiler.cs" Link="ObjectDecompiler.cs" />
     <ProjectReference Include="../../external/UndertaleModTool/UndertaleModLib/UndertaleModLib.csproj" />
   </ItemGroup>
 </Project>

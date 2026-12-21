@@ -53,6 +53,19 @@
 //   - The source is a function/event body; it may declare functions (each becomes a new runner
 //     script, gmlo_link.hpp RunnerScripts) and use any name the running game has.
 //
+// Live decompilation (interface 1.2, ROADMAP 68): the code a VM game runs for a script or code
+// entry, as GML.
+//   std::string gml, err; gmlrt::DecompileInfo info;
+//   if (gmlrt::DecompileLive("gml_Object_obj_foo_Step_0", gml, err, &info)) ...
+//   - The bytecode is the runner's current buffer, copied after validating the CCode, its VMBuffer
+//     and the length; a code entry patched by a live replacement gives the replacement, a script
+//     with a live replacement (ApplyLive) gives that replacement's body, a script that another
+//     plugin replaced natively (gm::Replace) is refused. A script (gml_Script_x) decompiles as its
+//     whole script file (the gml_GlobalScript_* entry that declares it).
+//   - modloader/include/gmlo_unlink.hpp turns the bytes into a linkable object with the runner's
+//     names (runner_names.hpp); the in-process compiler's DecompileLive export (Underanalyzer)
+//     turns that into GML, with the live compile context's profile and names: no data.win.
+//   - VM only. On YYC (native game code) it fails with an explanation.
 // Threads: Compile/Load/Run/CompileAndRun/Ready and the live calls on the game thread only (a
 // YYTK callback; they touch the runner). Init, StartCompiler, CompilerState, CompileObject and
 // ManagedFunction on any, except that with the live context a snippet naming an asset compiles
@@ -66,7 +79,7 @@ namespace gmlrt
 	using namespace YYTK;
 
 	constexpr const char* InterfaceName = "GmlRuntime";
-	constexpr short InterfaceMajor = 1, InterfaceMinor = 1;
+	constexpr short InterfaceMajor = 1, InterfaceMinor = 2;
 
 	// LooseModCompiler.RuntimeExports.CompileObject: (data.win path, code name, gml, out, capacity) ->
 	// .gmlo text length in bytes, or -(error length) - 1 with the error text in `out`. Thread-safe.
@@ -122,6 +135,17 @@ namespace gmlrt
 		uint64_t scriptRuns = 0;         // calls of replaced scripts that ran linked code
 	};
 
+	// What DecompileLive decompiled (interface 1.2). POD: it crosses plugin boundaries.
+	struct DecompileInfo
+	{
+		char entry[256] = {};            // the code entry decompiled (a script's gml_GlobalScript_*, or a live body)
+		uint32_t bytes = 0;              // bytecode length
+		uint64_t digest = 0;             // xxh64 of the copied bytecode
+		int liveId = 0;                  // > 0: the code is this live replacement (gmlrt::ApplyLive)
+		bool body = false;               // true: a live script replacement's body (no function header)
+		bool replacementsUnknown = false;// the shared script hooks predate replacement counts (1.4)
+	};
+
 	// The shared runtime. Plugins call it through the wrappers below.
 	struct GmlRuntimeInterface : Aurie::AurieInterfaceBase
 	{
@@ -159,6 +183,9 @@ namespace gmlrt
 		virtual int Replace(const char* target, gmlo::Linked* code, TextFn err, void* user) = 0;
 		virtual bool Revert(int id, TextFn err, void* user) = 0;
 		virtual void GetLiveStats(LiveStats& out) = 0;
+		// 1.2
+		// The running VM code of a script or code entry as GML (`out` gets the GML, or the error).
+		virtual bool Decompile(const char* target, TextFn out, void* user, DecompileInfo* info) = 0;
 	};
 
 	// Used only by the plugin that creates the runtime.
@@ -329,6 +356,22 @@ namespace gmlrt
 	{
 		auto* r = detail::NeedLive(err);
 		return r && r->Revert(id, detail::ToString, &err);
+	}
+
+	// ---- 1.2: live decompilation (game thread) -------------------------------------------------
+
+	// The code `target` (a script name or gml_* code entry) runs now, decompiled to GML. False with
+	// `err` when it cannot be read safely or decompiled (see the top of this file).
+	inline bool DecompileLive(const std::string& target, std::string& gml, std::string& err, DecompileInfo* info = nullptr)
+	{
+		auto* r = detail::Need(err);
+		if (!r) return false;
+		if (detail::C().minor < 2) { err = "the GmlRuntime owner (an older plugin loaded first) has no live decompiler (interface 1.2)"; return false; }
+		std::string text;
+		DecompileInfo local;
+		const bool ok = r->Decompile(target.c_str(), detail::ToString, &text, info ? info : &local);
+		(ok ? gml : err) = std::move(text);
+		return ok;
 	}
 
 	inline LiveStats GetLiveStats()

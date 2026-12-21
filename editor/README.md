@@ -58,6 +58,18 @@ install or inject a loader, launch a game, or modify any `data.win`.
   - The game thread is busy while it compiles (about a second for a first compile, less
     afterwards); a reply that is lost or late is reconciled by request status, never by applying
     again.
+- **Decompile live code** (Runtime Explorer → Scripts, VM runners only; ROADMAP 68): a script row's
+  **Decompile** button, or a typed code entry name (`gml_Object_obj_x_Step_0`), asks the game for
+  the GML it runs *now*, decompiled in the game from the current bytecode with the runner's own
+  names. It opens in a transient buffer labelled **Decompiled live VM code** (generated, not the
+  original source: comments, formatting, macros and some local names cannot come back).
+  - Read-only: nothing in the game changes. The first decompile asks for the live-code session.
+  - The buffer is not a workspace file. **Apply live** / **Revert live** work on it as usual (only
+    for the process it came from). **Save** writes it only over the loose file of the same name in
+    the open mod, after confirmation; it never creates files or touches data.win.
+  - Code this editor applied in the session is offered as the source you applied instead.
+  - Refused with the reason in Output: YYC games, scripts replaced by another plugin's native
+    code, unreadable or malformed bytecode; open buffers stay as they were.
 - Live assets, arbitrary evaluation, and debugger control remain unsupported.
 
 This is not a full GameMaker IDE clone: no room canvas, docking/floating workspace

@@ -61,6 +61,48 @@ reconnect, target or room change. Pipe disconnect/stale samples clear the connec
 state rather than leaving old values displayed as live. The client never executes
 commands from game strings or project files.
 
+## Live VM decompilation (ROADMAP 68)
+
+Three separate things, never merged: **Decompile live code** (read the running code), **Apply
+live / Revert live** (task 16: replace and restore the running code) and **Save** (the loose
+file). Decompiling changes nothing in the game and writes nothing to disk.
+
+```
+Scripts tab: script row / typed gml_* name
+  -> main process: RunnerLive-<pid> "decompile <nonce> <request> =<name>" (the Apply live session)
+  -> RunnerEditor game thread: gmlrt::DecompileLive (GmlRuntime 1.2)
+       resolve the entry: live replacement > script table > CCode list (runner_file_io.hpp)
+       validate CCode (kind 1/2, compiled fn null, offset 0, readable) and VMBuffer (length 4..4 MiB,
+         multiple of 4, whole buffer readable), copy it
+       gmlo::Unlink (gmlo_unlink.hpp): validate every instruction, operand ids -> names
+       RuntimeExports.DecompileLive (in-process CLR): Underanalyzer over the live compile context
+  <- {source, entry, bytes, digest, id, owned, body, generated:true}
+transient editor buffer "Decompiled live VM code" (path live:<pid>:<entry>, not a workspace file)
+```
+
+Name provenance (`RE/10_vm_and_scripts.md`, "Live decompilation"; nothing from data.win):
+
+| What | Source in the running game |
+|---|---|
+| user variables | the runner's variable name table (`g_UserVarNames`), located by value from VARI names and YYTK `GetVariableSlot` |
+| built-in variables | YYTK `GetBuiltinVariableInformation` |
+| built-in functions | the runner's `RFunction` table, located by value, each answer checked with `GetNamedRoutineIndex` |
+| scripts and declared functions | YYTK `GetScriptData` (`CScript::m_Name`); children are CCodes sharing the parent's buffer |
+| strings | the runner's string table (`gmlo::RunnerStrings`) |
+| assets used as values | `<kind>_exists` + `<kind>_get_name` built-ins, game thread only; unknown ids stay numbers |
+| code generation profile | the live compile context's cached profile (GM version, flags, audio groups) |
+
+Refusals, each with its reason in Output: YYC (no bytecode; the capability flags are not
+changed), a script replaced natively by another plugin (GmScriptHooks 1.4 `ReplacementCount`), a
+compiled-function or non-GML entry, an unreadable or malformed buffer, an id with no name,
+Underanalyzer failures, and output over 256 KiB. A failed decompile leaves every open buffer as it
+was. The request names an entry; it never carries an address, and there is no general memory read.
+The result is semantically equivalent GML, not the original source: comments, formatting,
+macros, enum names and discarded local names are gone, and the buffer says so. Code this editor
+applied in the current session is offered as the retained source instead. A transient buffer
+applies only to the process it was decompiled from, and Save writes it only over a matching loose
+file of the open mod, after confirmation.
+
 ## Initial targets and evidence
 
 | Target | Existing evidence | Consequence |

@@ -52,6 +52,7 @@ ExecuteCodeObject".
 | `tests/FunctionDeclProbe.cpp` | test plugin for functions declared in runtime GML (below) |
 | `tests/logs/` | logs of the live-replacement runs |
 | `tests/clrhost-test.cpp` | host test: start the compiler runtime outside the game and call its exports |
+| `tests/unlink_test.cpp` | host test (ASan/UBSan, CI): unlink round trip over the compiler fixtures, malformed buffers (ROADMAP 68) |
 | `build.sh`, `build.bat` | build `build/GmlRuntimeProbe.dll`, `build/LiveReplaceProbe.dll`, `build/FunctionDeclProbe.dll` (and `clrhost-test`) |
 
 `GmlRuntime.cpp` includes `script_hooks.hpp`, so a user's include path needs
@@ -73,6 +74,23 @@ gmlrt::RevertLive(id, err);                                            // its ow
 Scripts go through `gm::Replace` (GmScriptHooks); object events and other `gml_*` code entries
 are patched in their `CCode`. Design and results: `compiler/RUNTIME_COMPILER.md`, "Live
 replacement".
+
+## Live decompilation (interface 1.2, ROADMAP 68)
+
+```cpp
+std::string gml, err; gmlrt::DecompileInfo info;
+if (gmlrt::DecompileLive("gml_Object_obj_foo_Step_0", gml, err, &info)) ...   // game thread, VM only
+```
+
+The bytecode the VM runs now (a live replacement's if there is one) is copied after validating
+the `CCode` and `VMBuffer`, unlinked into a linkable object with the runner's names
+(`../include/gmlo_unlink.hpp`, `../include/runner_names.hpp`) and decompiled by the in-process
+compiler's `DecompileLive` export (`compiler/GmlObjectCompiler/ObjectDecompiler.cs`) against the
+live compile context: it needs that context (not `GMLRT_CONTEXT=datawin`) and never reads a
+data.win. A script that another plugin replaced with native code (`gm::Replace`) is refused;
+that needs GmScriptHooks 1.4 (`info.replacementsUnknown` is set when the shared hooks are older).
+Name sources: `RE/10_vm_and_scripts.md`, "Live decompilation". Offline equivalent:
+`GmlObjectCompiler --decompile --profile <p> --names <n> <out> <x.gmlo>`.
 
 ## Live replacement test
 

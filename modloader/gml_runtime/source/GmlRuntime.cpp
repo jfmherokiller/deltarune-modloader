@@ -12,6 +12,8 @@
 #include <gml_runtime.hpp>
 #include <script_hooks.hpp>
 #include <runner_file_io.hpp>
+#include <runner_names.hpp>
+#include <xxh64.hpp>
 #include "ClrHost.hpp"
 #include <algorithm>
 #include <atomic>
@@ -116,6 +118,23 @@ namespace gmlrt
 		std::string StatusText(Aurie::AurieStatus st) { return Aurie::AurieStatusToString(st); }
 
 		int LiveLookup(int kind, const char* name, int* out);   // the compiler's name callback (below)
+		int LiveAssetName(int type, int index, char* out, int capacity);   // the decompiler's asset names (below)
+
+		// Copies `n` bytes of runner memory; false instead of a fault. No C++ objects in this frame.
+		bool SafeCopy(void* dst, const void* src, size_t n)
+		{
+			__try { memcpy(dst, src, n); return true; }
+			__except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+		}
+
+		// "scr_foo" -> "gml_Script_scr_foo"; gml_* names unchanged.
+		std::string CodeName(const std::string& t) { return t.rfind("gml_", 0) == 0 ? t : "gml_Script_" + t; }
+
+		// The managed decompiler (LooseModCompiler.RuntimeExports.DecompileLive, ROADMAP 68).
+		using AssetNameFn = int (*)(int type, int index, char* out, int capacity);
+		using DecompileLiveFn = int (*)(const char* gmloText, AssetNameFn assetName, char* out, int capacity);
+		inline constexpr const char* kDecompileLive = "DecompileLive";
+		constexpr uint32_t kMaxDecompileBytes = 4u << 20;
 
 		class Runtime final : public GmlRuntimeInterface
 		{
@@ -268,6 +287,40 @@ namespace gmlrt
 				s.scriptRuns = m_ScriptRuns;
 			}
 
+			bool Decompile(const char* target, TextFn out, void* user, DecompileInfo* info) override
+			{
+				std::string text;
+				DecompileInfo local;
+				DecompileInfo& i = info ? *info : local;
+				i = DecompileInfo{};
+				bool ok = false;
+				try { ok = DecompileImpl(target ? target : "", text, i); }
+				catch (const std::exception& e) { text = std::string("decompile: ") + e.what(); ok = false; }
+				Send(out, user, text);
+				return ok;
+			}
+
+			// The decompiler's asset names: <kind>_exists, then <kind>_get_name, on the game thread
+			// only (the decompile runs there). Underanalyzer AssetType order; kinds without an
+			// exists check are not asked (a bad index would raise a runner error).
+			int AssetName(int type, int index, char* out, int capacity)
+			{
+				static const char* const kinds[] = { "object", "sprite", "audio", "room", nullptr, "path", nullptr, "font", "timeline" };
+				if (GetCurrentThreadId() != m_GameThread.load() || index < 0 || type < 0 || type >= (int)std::size(kinds) || !kinds[type] || !out || capacity < 2)
+					return -1;
+				const std::string kind = kinds[type];
+				RValue exists, name;
+				if (!AurieSuccess(m_Yytk->CallBuiltinEx(exists, (kind + "_exists").c_str(), nullptr, nullptr, { RValue(index) })) || !exists.ToBoolean())
+					return -1;
+				if (!AurieSuccess(m_Yytk->CallBuiltinEx(name, (kind + "_get_name").c_str(), nullptr, nullptr, { RValue(index) })) || name.m_Kind != VALUE_STRING)
+					return -1;
+				const std::string s = name.ToString();
+				if (s.empty() || s.size() >= (size_t)capacity) return -1;
+				memcpy(out, s.data(), s.size());
+				out[s.size()] = 0;
+				return (int)s.size();
+			}
+
 			// gm::Replace callback of a live script replacement: runs the linked code as the body.
 			static bool ScriptCall(const gm::ScriptCall& call, RValue& result, void* user)
 			{
@@ -340,6 +393,11 @@ namespace gmlrt
 			std::string m_CodeListError;
 			int m_NextId = 1;
 			uint64_t m_Applied = 0, m_Reverted = 0, m_ScriptRuns = 0;
+			// live decompilation (game thread)
+			std::unique_ptr<gmlo::RunnerNames> m_Names;
+			DecompileLiveFn m_DecompileLive = nullptr;
+			std::unordered_map<const void*, int> m_ScriptIdByCode;   // CCode* -> script id
+			gmlo::ReadableCache m_Readable;
 
 			void SetInfo(std::string info) { std::lock_guard lock(m_InfoLock); m_Info = std::move(info); }
 
@@ -690,6 +748,239 @@ namespace gmlrt
 				m_Reverted++;
 				return true;
 			}
+
+			// ---- live decompilation (ROADMAP 68) -----------------------------------------
+
+			bool ResolveDecompiler(std::string& err)
+			{
+				const int state = m_State.load();
+				if (state != CompilerReady)
+				{
+					err = state == CompilerStarting ? "the in-game compiler is still starting" : state == CompilerNotStarted ? "the in-game compiler was not started" : "the in-game compiler failed to start";
+					return false;
+				}
+				if (!m_CompileLive.load())
+				{
+					err = "live decompilation needs the live compile context (names from the running game); this compiler uses the data.win context (GMLRT_CONTEXT=datawin, or an older compiler release)";
+					return false;
+				}
+				if (!m_DecompileLive)
+				{
+					std::lock_guard lock(m_ClrLock);
+					m_DecompileLive = reinterpret_cast<DecompileLiveFn>(m_Clr.Function(kCompilerType, kDecompileLive));
+				}
+				if (!m_DecompileLive) err = "the installed compiler has no DecompileLive export (an older release; install the current compiler build)";
+				return m_DecompileLive != nullptr;
+			}
+
+			// Field reads of a runner CCode / VMBuffer, each checked readable first.
+			template <class T> bool Field(const uint8_t* base, size_t offset, T& out)
+			{
+				return base && m_Readable(base + offset, sizeof(T)) && SafeCopy(&out, base + offset, sizeof(T));
+			}
+			bool CodeString(const uint8_t* cc, std::string& out)
+			{
+				const char* name = nullptr;
+				if (!Field(cc, gmlo::kCCodeName, name) || !name) return false;
+				char buf[257] = {};
+				size_t n = 0;
+				while (n < 256 && m_Readable(name + n, 1) && SafeCopy(buf + n, name + n, 1) && buf[n]) n++;
+				if (n == 0 || n == 256) return false;
+				out.assign(buf, n);
+				return true;
+			}
+			// The bytecode a CCode runs: VMBuffer code pointer and byte length.
+			bool CodeBuffer(const uint8_t* cc, const uint8_t*& code, int32_t& length)
+			{
+				const uint8_t* vmbuf = nullptr;
+				code = nullptr; length = 0;
+				return Field(cc, gmlo::kCCodeVmBuffer, vmbuf) && vmbuf && Field(vmbuf, gmlo::kVmBufferLength, length) &&
+					Field(vmbuf, gmlo::kVmBufferCode, code) && code;
+			}
+
+			// script id of a CCode, from the script table (rebuilt when a CCode is not in it yet).
+			int ScriptIdOf(const void* cc)
+			{
+				if (auto it = m_ScriptIdByCode.find(cc); it != m_ScriptIdByCode.end()) return it->second;
+				m_ScriptIdByCode.clear();
+				for (int i = 0; i < 1000000; i++)
+				{
+					CScript* s = nullptr;
+					if (!AurieSuccess(m_Yytk->GetScriptData(i, s))) break;
+					const uint8_t* code = nullptr;
+					if (s && Field((const uint8_t*)s, 0x08, code) && code) m_ScriptIdByCode.emplace(code, gmlo::kScriptIdBase + i);
+				}
+				auto it = m_ScriptIdByCode.find(cc);
+				return it == m_ScriptIdByCode.end() ? -1 : it->second;
+			}
+
+			bool ChildOf(const uint8_t* cc, int scriptId, gmlo::UnlinkChild& out)
+			{
+				int32_t offset = 0, locals = 0, args = 0;
+				uint32_t flags = 0;
+				if (!CodeString(cc, out.child.name) || !Field(cc, gmlo::kCCodeOffset, offset) || !Field(cc, gmlo::kCCodeLocals, locals) ||
+					!Field(cc, gmlo::kCCodeArgs, args) || !Field(cc, gmlo::kCCodeFlags, flags) || offset <= 0 || locals < 0 || args < 0)
+					return false;
+				out.child.offset = (uint32_t)offset;
+				out.child.locals = (uint32_t)locals;
+				out.child.args = (uint32_t)args;
+				out.child.constructor = (flags & 0x80000000u) != 0;
+				out.scriptId = scriptId;
+				return true;
+			}
+
+			// Unlinks and decompiles the code `requested` runs now (gml_runtime.hpp, interface 1.2).
+			bool DecompileImpl(const std::string& requested, std::string& text, DecompileInfo& info)
+			{
+				if (requested.empty() || requested.size() > 200 ||
+					!std::all_of(requested.begin(), requested.end(), [](char c) { return isalnum((unsigned char)c) || c == '_' || c == '@'; }))
+				{ text = "not a script or code entry name"; return false; }
+				if (!ReadyImpl(text)) return false;
+				if (m_Linker->IsYYC())
+				{ text = "live decompilation needs the VM runner: this game is YYC, whose game code is compiled native code with no bytecode"; return false; }
+				if (!ResolveDecompiler(text)) return false;
+				const std::string target = CodeName(requested);
+				const bool script = target.rfind("gml_Script_", 0) == 0;
+
+				const uint8_t* root = nullptr;           // the CCode whose bytecode is decompiled
+				const gmlo::Linked* linked = nullptr;    // set when that is linked runtime code
+				std::string name;
+				if (script)
+				{
+					LiveEntry* newest = nullptr;
+					size_t own = 0;
+					for (auto& [id, e] : m_Live)
+						if (e->script && CodeName(e->target) == target) { own++; if (!newest || e->id > newest->id) newest = e; }
+					size_t count = 0;
+					Aurie::AurieStatus st = gm::Init(m_Module, m_Yytk);
+					if (AurieSuccess(st)) st = gm::ReplacementCount(target, count);
+					if (st == Aurie::AURIE_NOT_IMPLEMENTED) info.replacementsUnknown = true;
+					else if (AurieSuccess(st) && count > own)
+					{
+						text = target + " is replaced by native code from another plugin (" + std::to_string(count - own) +
+							" replacement(s)): what runs is not VM bytecode, so there is nothing to decompile";
+						return false;
+					}
+					if (newest)
+					{
+						linked = newest->code;
+						info.liveId = newest->id;
+						info.body = true;
+						root = static_cast<const uint8_t*>(linked->ccode);
+						name = linked->name;
+					}
+					else
+					{
+						int id = -1;
+						CScript* s = nullptr;
+						const uint8_t* cc = nullptr;
+						if (!AurieSuccess(m_Yytk->GetNamedRoutineIndex(target.c_str(), &id)) || id < gmlo::kScriptIdBase ||
+							!AurieSuccess(m_Yytk->GetScriptData(id - gmlo::kScriptIdBase, s)) || !s)
+						{ text = "no script named " + target; return false; }
+						if (!Field((const uint8_t*)s, 0x08, cc) || !cc) { text = target + " has no code entry (CCode)"; return false; }
+						// A 2.3 function shares its script file's buffer at an offset: decompile the file.
+						root = cc;
+						int32_t offset = 0;
+						const uint8_t *code = nullptr, *rootCode = nullptr;
+						int32_t length = 0;
+						if (Field(cc, gmlo::kCCodeOffset, offset) && offset != 0 && CodeBuffer(cc, code, length) && ReadCodeList(text))
+						{
+							root = nullptr;
+							for (auto& [n, other] : m_CodeByName)
+							{
+								int32_t o = -1;
+								if (other != cc && Field(other, gmlo::kCCodeOffset, o) && o == 0 && CodeBuffer(other, rootCode, length) && rootCode == code)
+									if (!root || n.rfind("gml_GlobalScript_", 0) == 0) root = other;
+							}
+							if (!root) { text = "the script file that declares " + target + " was not found in the runner's code list"; return false; }
+						}
+					}
+				}
+				else
+				{
+					if (!ReadCodeList(text)) return false;
+					auto it = m_CodeByName.find(target);
+					if (it == m_CodeByName.end()) { text = "no code entry named " + target; return false; }
+					root = it->second;
+					if (auto p = m_Patches.find(it->second); p != m_Patches.end() && !p->second.stack.empty())
+					{
+						linked = p->second.stack.back()->code;
+						info.liveId = p->second.stack.back()->id;
+					}
+				}
+				if (name.empty() && !CodeString(root, name)) { text = target + ": the code entry's name is not readable"; return false; }
+
+				// Validate the CCode and its VMBuffer, then copy the bytecode.
+				int32_t kind = 0, offset = 0, locals = 0, args = 0, length = 0;
+				void* compiled = nullptr;
+				const uint8_t* code = nullptr;
+				if (!Field(root, gmlo::kCCodeKind, kind) || !Field(root, gmlo::kCCodeCompiledFn, compiled) || !Field(root, gmlo::kCCodeOffset, offset) ||
+					!Field(root, gmlo::kCCodeLocals, locals) || !Field(root, gmlo::kCCodeArgs, args))
+				{ text = target + ": the code entry is not readable"; return false; }
+				if (kind != 1 && kind != 2) { text = target + " is not GML code (code kind " + std::to_string(kind) + ")"; return false; }
+				if (compiled) { text = target + " runs compiled native code, not VM bytecode"; return false; }
+				if (!CodeBuffer(root, code, length)) { text = target + " has no VM bytecode buffer"; return false; }
+				if (offset != 0) { text = target + " does not start at its buffer's start"; return false; }
+				if (length < 4 || (uint32_t)length > kMaxDecompileBytes || length % 4 || locals < 0 || args < 0 || args > 0x7FFF)
+				{ text = target + ": bad bytecode length " + std::to_string(length); return false; }
+				std::vector<uint32_t> words((size_t)length / 4);
+				if (!m_Readable(code, (size_t)length) || !SafeCopy(words.data(), code, (size_t)length))
+				{ text = target + ": the bytecode buffer is not readable"; return false; }
+
+				// Children: functions declared in this code (each a CCode on the same buffer).
+				gmlo::UnlinkInput in;
+				in.name = name;
+				in.locals = (uint32_t)locals;
+				in.args = (uint32_t)args;
+				in.code = words.data();
+				in.words = words.size();
+				if (linked)
+				{
+					for (const auto& c : linked->children)
+					{
+						gmlo::UnlinkChild uc;
+						if (!ChildOf(static_cast<const uint8_t*>(c.ccode), c.id, uc)) { text = target + ": a declared function is not readable"; return false; }
+						in.children.push_back(uc);
+					}
+				}
+				else if (ReadCodeList(text))
+				{
+					for (auto& [n, other] : m_CodeByName)
+					{
+						const uint8_t* otherCode = nullptr;
+						int32_t otherLength = 0, o = 0;
+						if (other == root || !Field(other, gmlo::kCCodeOffset, o) || o <= 0 || !CodeBuffer(other, otherCode, otherLength) || otherCode != code) continue;
+						gmlo::UnlinkChild uc;
+						if (!ChildOf(other, ScriptIdOf(other), uc)) { text = target + ": declared function " + n + " is not readable"; return false; }
+						in.children.push_back(uc);
+					}
+					std::sort(in.children.begin(), in.children.end(), [](const auto& a, const auto& b) { return a.child.offset < b.child.offset; });
+				}
+
+				if (!m_Names) m_Names = std::make_unique<gmlo::RunnerNames>(m_Yytk, m_Linker->Strings());
+				gmlo::Object obj;
+				std::string err;
+				if (!gmlo::Unlink(in, *m_Names, obj, err))
+				{
+					text = target + ": " + err + (m_Names->error.empty() ? "" : " (" + m_Names->error + ")");
+					return false;
+				}
+				const std::string gmlo = gmlo::ToText(obj);
+				std::vector<char> out(1 << 18);
+				int n = m_DecompileLive(gmlo.c_str(), &LiveAssetName, out.data(), (int)out.size());
+				if (n >= (int)out.size() && n < (int)(16u << 20))
+				{
+					out.resize((size_t)n + 1);
+					n = m_DecompileLive(gmlo.c_str(), &LiveAssetName, out.data(), (int)out.size());
+				}
+				const int len = n < 0 ? -n - 1 : n;
+				text.assign(out.data(), (size_t)std::min<int>(len, (int)out.size() - 1));
+				if (n < 0) { text = target + ": decompiler: " + text; return false; }
+				snprintf(info.entry, sizeof(info.entry), "%s", name.c_str());
+				info.bytes = (uint32_t)length;
+				info.digest = modloader::Xxh64::Hash(words.data(), (size_t)length);
+				return true;
+			}
 		};
 	}
 
@@ -699,6 +990,12 @@ namespace gmlrt
 		{
 			Runtime* rt = Runtime::m_LiveRuntime.load();
 			return rt && name && out ? rt->Lookup(kind, name, out) : -1;
+		}
+
+		int LiveAssetName(int type, int index, char* out, int capacity)
+		{
+			Runtime* rt = Runtime::m_LiveRuntime.load();
+			return rt ? rt->AssetName(type, index, out, capacity) : -1;
 		}
 	}
 

@@ -3,24 +3,35 @@
 // request names one existing script/code entry and supplies its replacement body.  All runner
 // access is made by LiveCodeWriter on the established game thread, through a LiveBackend
 // (production: the shared GmlRuntime, LiveBackend.cpp; tests: a fake).
+// `decompile` (ROADMAP 68) is read-only: it returns the GML the VM runs now for one named script or
+// code entry (gmlrt::DecompileLive), labelled generated. It never changes code and is never
+// remembered for status/dedupe (the reply can be large and repeating it is harmless).
 #include "RuntimeBridge.hpp"
 #include <array>
 #include <string>
 #include <string_view>
 namespace RunnerEditor {
 // A body of up to 64 KiB, percent-encoded (at most 3 bytes per byte), plus the fixed fields.
-constexpr size_t LiveSourceMax = 65536, LiveMaxRequest = 3 * LiveSourceMax + 512, LiveMaxResponse = 4096, LiveNonceHex = 32;
+// Decompiled GML is returned up to LiveDecompileMax bytes (larger than an Apply body, so a big
+// script can still be read); the JSON escaping at most doubles it.
+constexpr size_t LiveSourceMax = 65536, LiveMaxRequest = 3 * LiveSourceMax + 512, LiveNonceHex = 32;
+constexpr size_t LiveDecompileMax = 4 * LiveSourceMax, LiveMaxResponse = 2 * LiveDecompileMax + 4096;
 constexpr size_t LiveErrorMax = 3000; // longer compiler output is cut so the reply always fits
 constexpr uint64_t LiveLeaseMilliseconds = 5000;
 // The game thread compiles synchronously; a first compile can take a few hundred ms.
 constexpr uint64_t LiveJobMilliseconds = 6000;
 constexpr size_t LiveMaxReplacements = 128;
-enum class LiveOp { Session, Apply, Revert, Release, Heartbeat, Status };
+enum class LiveOp { Session, Apply, Revert, Release, Heartbeat, Status, Decompile };
 struct LiveRequest { LiveOp op = LiveOp::Session; std::string nonce, requestId, target, source; int id = 0; };
 struct LiveResponse {
     LiveOp op = LiveOp::Session; uint32_t pid = 0; std::string nonce, requestId, error, code, runnerType = "unknown";
     bool liveCode = false, applied = false, unknown = false, duplicate = false; int id = 0; uint64_t sampledAt = 0;
+    // decompile: the generated GML, the code entry it came from, the copied bytecode's length and
+    // xxh64, whether it is a live script replacement's body, and whether `id` (the live
+    // replacement it shows, 0 = none) was applied by this editor session.
+    std::string source, entry; uint32_t bytes = 0; uint64_t digest = 0; bool body = false, owned = false;
 };
+struct LiveDecompiled { std::string source, entry; uint32_t bytes = 0; uint64_t digest = 0; int liveId = 0; bool body = false; };
 bool ParseLiveRequest(std::string_view line, LiveRequest& out);
 std::string EncodeLiveResponse(const LiveResponse& value);
 // What the writer needs from the runtime. All calls are made on the game thread.
@@ -29,8 +40,9 @@ struct LiveBackend {
     virtual bool Ready(std::string& err) = 0;   // compiler ready and this runner can link code
     virtual int Apply(const std::string& target, const std::string& source, std::string& err) = 0; // id > 0
     virtual bool Revert(int id, std::string& err) = 0;
+    virtual bool Decompile(const std::string& target, LiveDecompiled& out, std::string& err) = 0; // VM only
 };
-LiveBackend& GmlRuntimeLiveBackend(); // LiveBackend.cpp: gmlrt::ApplyLive / RevertLive
+LiveBackend& GmlRuntimeLiveBackend(); // LiveBackend.cpp: gmlrt::ApplyLive / RevertLive / DecompileLive
 class LiveCodeWriter {
 public:
     LiveCodeWriter(const std::string& nonce, LiveBackend& backend) : nonce_(nonce), backend_(backend) {}

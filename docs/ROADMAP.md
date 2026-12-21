@@ -747,6 +747,28 @@ Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df76
     first game-thread callback: creating the detours in `ModuleInitialize` deadlocked on YYC.
     Decide whether to grow the pool, count on demand for the visible or
     filtered rows, or mark the list as capped in the panel. No card yet.
+68. **[feature] L: decompile live VM code (t_2d58092d).** Implemented; **live check on DELTARUNE
+    pending** (the card did not release a game run). Runner Studio's Scripts tab can **Decompile
+    live code** of a script or a typed code entry name (`gml_Object_*`). The game copies that
+    entry's current CCode/VMBuffer bytecode on the game thread, after checking every pointer, the
+    code kind, the compiled-function field (must be null), the length and the readability of the
+    whole buffer. `modloader/include/gmlo_unlink.hpp` turns it back into a linkable object with the
+    runner's own names (`runner_names.hpp`: built-in variable table, the user variable name table,
+    the built-in function table, the script table, the string table). The in-process compiler's
+    `DecompileLive` export (`compiler/GmlObjectCompiler/ObjectDecompiler.cs`, Underanalyzer over
+    the live compile context of task 44) decompiles it; no data.win is read. GmlRuntime interface
+    1.2 (`gmlrt::DecompileLive`), GmScriptHooks 1.4 (`ReplacementCount`: a script replaced natively
+    by another plugin is refused) and a read-only `decompile` op on `RunnerLive-<pid>` (same nonce,
+    never remembered, VM only; YYC answers `unsupported`). The editor opens the result in a
+    transient buffer labelled **Decompiled live VM code**: Apply live and Revert live use the
+    task 16 flow, Save writes only over a matching loose file of the open mod after confirmation,
+    and code this editor applied offers the retained source instead. Synthetic tests: unlink
+    round trip over the compiler fixtures plus malformed buffers (`unlink_test.cpp`, CI),
+    decompile → recompile equivalence (`compiler/tests/test_gml_decompile.py`), the protocol
+    (`live-code.cpp`, `runtime.test.cjs`) and the UI handoff (`ui.e2e.cjs`). Still to do: the
+    live run of acceptance item 6 (vanilla script, loose-GML replacement, live replacement, edit +
+    Apply + Revert) and the YYC unsupported message on Dwarf Eats Mountain. Follow-up: the VM
+    script debugger (t_921ec0fd) builds on this.
 
 ## What goes upstream (proposed policy)
 

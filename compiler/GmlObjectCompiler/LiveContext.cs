@@ -56,6 +56,10 @@ public sealed class CodegenProfile
     public byte Bytecode = 17;
     public bool ShortCircuit = true, ArrayCopyOnWrite, CodeLocals = true, Yyc;
     public List<string> AudioGroups = new();
+    /// <summary>GEN8 name and display name: select UndertaleModLib's game-specific decompiler data
+    /// (GameSpecificResolver; asset and macro names in decompiled code). Null in caches written
+    /// before decompilation existed (ROADMAP 68), which are rebuilt when the data.win is there.</summary>
+    public string Name, DisplayName;
     /// <summary>"size mtime-ticks" of the data.win it was read from (cache validation).</summary>
     public string Source = "";
 
@@ -71,6 +75,7 @@ public sealed class CodegenProfile
             Bytecode = g.BytecodeVersion, ShortCircuit = data.ShortCircuit, ArrayCopyOnWrite = data.ArrayCopyOnWrite,
             CodeLocals = data.CodeLocals != null, Yyc = yyc,
             AudioGroups = data.AudioGroups?.Select(a => a?.Name?.Content ?? "").ToList() ?? new(),
+            Name = g.Name?.Content ?? "", DisplayName = g.DisplayName?.Content ?? "",
         };
     }
 
@@ -79,6 +84,7 @@ public sealed class CodegenProfile
         var sb = new StringBuilder(Header + "\n");
         sb.Append($"source {Source}\nversion {Major} {Minor} {Release} {Build} {(int)Branch}\nbytecode {Bytecode}\n");
         sb.Append($"shortcircuit {(ShortCircuit ? 1 : 0)}\ncow {(ArrayCopyOnWrite ? 1 : 0)}\ncodelocals {(CodeLocals ? 1 : 0)}\nyyc {(Yyc ? 1 : 0)}\n");
+        if (Name != null) sb.Append($"name {Name}\ndisplayname {DisplayName}\n");
         foreach (var a in AudioGroups) sb.Append($"audiogroup {a}\n");
         return sb.ToString();
     }
@@ -108,6 +114,8 @@ public sealed class CodegenProfile
                 case "codelocals": p.CodeLocals = rest == "1"; break;
                 case "yyc": p.Yyc = rest == "1"; break;
                 case "audiogroup": p.AudioGroups.Add(rest); break;
+                case "name": p.Name = rest; break;
+                case "displayname": p.DisplayName = rest; break;
             }
         }
         return p;
@@ -132,7 +140,8 @@ public sealed class CodegenProfile
             try
             {
                 var cached = Parse(File.ReadAllText(cachePath));
-                if (stamp == null || cached.Source == stamp) { how = "cached"; return cached; }
+                // A cache without the game names predates decompilation: rebuild it if possible.
+                if (stamp == null || (cached.Source == stamp && cached.Name != null)) { how = "cached"; return cached; }
             }
             catch (Exception) { /* rebuild below */ }
         }
@@ -166,7 +175,7 @@ public sealed class LiveContext
     public LiveGameContext Context { get; }
     public CodegenProfile Profile { get; }
 
-    LiveContext(CodegenProfile profile, IRunnerNames names)
+    LiveContext(CodegenProfile profile, IRunnerNames names, IRunnerAssetNames assets)
     {
         Profile = profile;
         var data = UndertaleData.CreateNew();
@@ -183,10 +192,12 @@ public sealed class LiveContext
         var functions = new LiveGlobalFunctions(data, names, memo);
         data.GlobalFunctions = functions;
         Data = data;
-        Context = new LiveGameContext(data, functions, names, profile, memo);
+        Context = new LiveGameContext(data, functions, names, profile, memo, assets);
     }
 
-    public static LiveContext Create(CodegenProfile profile, IRunnerNames names) => new(profile, names);
+    /// <summary>A context whose names come from <paramref name="names"/>; <paramref name="assets"/>
+    /// (optional) names asset ids for decompilation (ObjectDecompiler.cs).</summary>
+    public static LiveContext Create(CodegenProfile profile, IRunnerNames names, IRunnerAssetNames assets = null) => new(profile, names, assets);
 
     /// <summary>Compiles against the live names. Misses are remembered only for this one compile.</summary>
     public GmlObject Compile(string name, string source)
@@ -260,12 +271,24 @@ public sealed class LiveGameContext : GlobalDecompileContext, IGameContext
 {
     readonly IRunnerNames _names;
     readonly CodegenProfile _profile;
+    readonly IRunnerAssetNames _assets;
     public Memo Memo { get; }
 
-    public LiveGameContext(UndertaleData data, LiveGlobalFunctions functions, IRunnerNames names, CodegenProfile profile, Memo memo)
+    public LiveGameContext(UndertaleData data, LiveGlobalFunctions functions, IRunnerNames names, CodegenProfile profile, Memo memo,
+        IRunnerAssetNames assets = null)
         : base(data, functions)
     {
-        _names = names; _profile = profile; Memo = memo;
+        _names = names; _profile = profile; Memo = memo; _assets = assets;
+    }
+
+    // Decompilation: asset ids used as values are named by the runner (the synthetic data has no
+    // assets); audio groups are the profile's. Unknown ids stay numbers.
+    string IGameContext.GetAssetName(AssetType assetType, int assetIndex)
+    {
+        if (assetIndex < 0) return null;
+        if (assetType == AssetType.AudioGroup)
+            return assetIndex < _profile.AudioGroups.Count ? _profile.AudioGroups[assetIndex] : null;
+        return _assets?.AssetName(assetType, assetIndex) ?? GetAssetName(assetType, assetIndex);
     }
 
     int Encode(int index, RefType type) =>

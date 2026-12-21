@@ -2,7 +2,9 @@
 // The renderer only consumes display strings. It never evaluates GML. Tier B scalar writes
 // (ROADMAP 13) are explicit: Enable writes per connection, then edit one value cell at a time
 // (Enter applies, Escape discards). The runner checks the expected value and reports readback.
-window.createRuntimeInspector = function createRuntimeInspector(api, { onWriteStateChange = () => {} } = {}) {
+// onDecompile(name): Decompile live code for a script row or a typed code entry name (ROADMAP 68);
+// the studio owns the live session and the resulting buffer.
+window.createRuntimeInspector = function createRuntimeInspector(api, { onWriteStateChange = () => {}, onDecompile = null } = {}) {
   const $ = selector => document.querySelector(selector);
   const LIMIT = 4096, HISTORY_LIMIT = 50;
   const scalar = window.RunnerScalar;
@@ -15,6 +17,8 @@ window.createRuntimeInspector = function createRuntimeInspector(api, { onWriteSt
   const empty = () => ({rows:[],more:false,busy:false,error:'',sample:null,ticket:0});
   let fields=empty(), instances=empty();
   let scriptRows=[], scriptSort={key:'calls',descending:true};
+  // Decompile live code: VM runners with live code only; YYC and others say why (capabilities unchanged).
+  let decompileState={available:false,note:''};
   let pid=null, runtime=null, room=null, capable=false, visible=false, mode='globals', selected=null, generation=0;
   // Writes: capability from telemetry; `writes` is this connection's authorization.
   let writeCapable=false, writes={enabled:false,busy:false,runnerType:null}, editing=null, writeNotice=null;
@@ -284,8 +288,17 @@ window.createRuntimeInspector = function createRuntimeInspector(api, { onWriteSt
     });
     const body=$('#runtime-scripts tbody'); body.replaceChildren();
     for(const row of rows) {
-      const tr=node('tr'); tr.append(node('td',row.name),node('td',String(row.calls)),node('td',row.address ? `0x${row.address.toString(16)}` : '—')); body.append(tr);
+      const tr=node('tr'); tr.append(node('td',row.name),node('td',String(row.calls)),node('td',row.address ? `0x${row.address.toString(16)}` : '—'));
+      const action=node('td');
+      if(onDecompile && decompileState.available) {
+        const button=node('button','Decompile'); button.title='Decompile live code: the GML this script runs now (generated from the VM bytecode)';
+        button.setAttribute('aria-label',`Decompile live code of ${row.name}`); button.onclick=()=>onDecompile(row.name); action.append(button);
+      } else action.textContent='—';
+      tr.append(action); body.append(tr);
     }
+    $('#runtime-decompile-form').hidden=!onDecompile || pid===null;
+    $('#runtime-decompile-submit').disabled=!decompileState.available;
+    $('#runtime-decompile-note').textContent=decompileState.note;
     $('#runtime-script-status').textContent=pid===null ? 'Connect to a runtime to view call counts.' :
       rows.length ? `${rows.length} shown / ${scriptRows.length} counted. Refreshes every telemetry sample.` : 'No counted script calls yet.';
   }
@@ -356,6 +369,12 @@ window.createRuntimeInspector = function createRuntimeInspector(api, { onWriteSt
   $('#runtime-instances').onclick=()=>changeMode('instances');
   $('#runtime-scripts-tab').onclick=()=>changeMode('scripts');
   $('#runtime-script-filter').oninput=renderScripts;
+  $('#runtime-decompile-form').onsubmit=event=>{
+    event.preventDefault();
+    const name=$('#runtime-decompile-target').value.trim();
+    if(!/^[A-Za-z0-9_@]{1,200}$/.test(name)) { $('#runtime-decompile-note').textContent='Enter a script or code entry name, e.g. gml_Object_obj_example_Step_0.'; return; }
+    if(onDecompile && decompileState.available) onDecompile(name);
+  };
   for(const button of document.querySelectorAll('#runtime-scripts [data-sort]')) button.onclick=()=>{
     const key=button.dataset.sort; scriptSort={key,descending:scriptSort.key===key ? !scriptSort.descending : key==='calls'}; renderScripts();
   };
@@ -379,6 +398,10 @@ window.createRuntimeInspector = function createRuntimeInspector(api, { onWriteSt
     snapshot(sample, nextRuntime=sample.pid) {
       runtime=nextRuntime;
       if(Array.isArray(sample.scripts)) scriptRows=sample.scripts;
+      decompileState=sample.runnerType==='yyc' ? {available:false,note:'Decompile live code is VM-only: this game is YYC (compiled native code has no bytecode).'} :
+        sample.runnerType!=='vm' ? {available:false,note:'Decompile live code needs the VM runner; the runner type is not known yet.'} :
+        !sample.capabilities?.liveCode ? {available:false,note:'Decompile live code needs the in-game compiler (live code unavailable on this runner).'} :
+        {available:true,note:'Generated from the bytecode the VM runs now; comments, formatting and discarded local names cannot be recovered.'};
       const wasConnected=pid!==null;
       const nextCapability=sample.capabilities?.inspectVariables===true && typeof api.inspect==='function';
       const nextWrites=nextCapability && sample.capabilities?.writeScalars===true && typeof api.write==='function';
@@ -395,10 +418,12 @@ window.createRuntimeInspector = function createRuntimeInspector(api, { onWriteSt
       if(!wasConnected && visible && capable) request(mode==='globals' ? 'fields' : 'instances');
     },
     disconnect(reason='Disconnected') {
+      decompileState={available:false,note:''};
       if(writes.enabled) revokeWrites();
       history=[]; writeNotice=null; renderHistory();
       pid=null; room=null; capable=false; writeCapable=false;
       clear(`${reason}. Connect to a runtime to inspect variables. No mod folder is required.`);
+      renderScripts();
     }
   };
 };

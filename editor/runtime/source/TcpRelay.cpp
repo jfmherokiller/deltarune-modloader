@@ -348,7 +348,7 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
         const DWORD length = static_cast<DWORD>(used - header - 1);
         ok = PipeIo(pipe, stop, ioEvent, true, bytes + header + 1, length, deadline, count) && count == length;
     }
-    const size_t limit = mutate ? MutateMaxResponse : inspect ? InspectorMaxResponse : MaxMessageBytes;
+    const size_t limit = live ? LiveMaxResponse : mutate ? MutateMaxResponse : inspect ? InspectorMaxResponse : MaxMessageBytes;
     std::string response;
     char chunk[8192];
     while (ok && response.size() <= limit && response.find('\n') == std::string::npos) {

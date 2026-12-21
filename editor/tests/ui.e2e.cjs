@@ -10,7 +10,7 @@ const { launchStudio, settle, CLOSE_TIMEOUT_MS } = require('../scripts/studio-au
 
 // Both endpoints are synthetic fixtures; no game is installed or launched.
 async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine prefix (relay registry) identity
-  const state = { room:'SYNTHETIC_fixture_room', revision:1, error:null, delay:0, capability:true, liveCode:false, commands:[], liveCommands:[], liveApplies:[], liveNext:16, sockets:new Set(), held:null, globalCount:66, pageSize:{globals:64,instances:64,instance:64} };
+  const state = { room:'SYNTHETIC_fixture_room', revision:1, error:null, delay:0, capability:true, liveCode:false, runnerType:'unknown', decompiled:{}, liveActive:new Map(), commands:[], liveCommands:[], liveApplies:[], liveNext:16, sockets:new Set(), held:null, globalCount:66, pageSize:{globals:64,instances:64,instance:64} };
   const field = (name,type,value,source='dynamic') => ({name,type,value,source,readOnly:true});
   const globals = () => [
     field('fixture_revision','int32',String(state.revision)),
@@ -19,7 +19,7 @@ async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine p
     ...Array.from({length:state.globalCount-3},(_,i)=>field(`global_${String(i).padStart(2,'0')}`,'real',String(i)))
   ];
   const telemetry = net.createServer(socket => socket.end(JSON.stringify({
-    protocol:1,pid,room:state.room,events:12,ageMs:0,sampledAt:Date.now(),runnerType:'unknown',
+    protocol:1,pid,room:state.room,events:12,ageMs:0,sampledAt:Date.now(),runnerType:state.runnerType,
     scripts:[{name:'gml_Script_fixture_hot',calls:state.revision,address:0},{name:'gml_Script_fixture_cold',calls:1,address:4660}],
     capabilities:{inspect:true,inspectVariables:state.capability,liveCode:state.liveCode,liveAssets:false}
   })+'\n'));
@@ -58,9 +58,16 @@ async function syntheticInspector(pid = process.pid, scope) { // scope: a Wine p
         // like the in-game compiler: a syntax error is reported with its line
         const bad=decoded(source).split('\n').findIndex(text=>text.includes('syntax error'));
         if(bad>=0) Object.assign(base,{outcome:'rejected',code:'apply',error:`compile failed: Unexpected token around line ${bad+1}, column 1`});
-        else base.id=++state.liveNext;
+        else { base.id=++state.liveNext; state.liveActive.set(decoded(target),base.id); }
       }
-      if(op==='revert') base.id=Number(target);
+      if(op==='revert') { base.id=Number(target); for(const [t,id] of state.liveActive) if(id===base.id) state.liveActive.delete(t); }
+      // Live decompilation (SYNTHETIC): canned generated text per target, an unreadable buffer error.
+      if(op==='decompile') {
+        const name=decoded(target), id=state.liveActive.get(name) ?? 0;
+        Object.assign(base,{generated:true,entry:name,bytes:0,digest:null,source:null,body:false,owned:id>0,id});
+        if(name==='gml_Object_obj_bad_Step_0') Object.assign(base,{outcome:'rejected',code:'decompile',owned:false,id:0,error:'gml_Object_obj_bad_Step_0: bytecode at word 3: branch target outside the code'});
+        else Object.assign(base,{source:state.decompiled[name] ?? 'value = 1;\n',bytes:24,digest:'0123456789abcdef'});
+      }
       socket.end(JSON.stringify(op==='session' ? {...base,request:null,nonce:'a'.repeat(32)} : base)+'\n');
     });
   });
@@ -428,6 +435,74 @@ test('Apply live authorizes, applies the active event buffer, and reverts withou
     assert.equal(fixture.state.liveCommands.length,afterRelease,'reconnect sends no live commands');
     assert.equal(await page.locator('#revert-live').isDisabled(),true);
     assert.doesNotMatch(await log(page),/Live replacement lease lost/);
+  } finally { if(ui) await ui.close(); await fixture.close(); await fs.rm(root,{recursive:true,force:true}); }
+});
+
+test('Decompile live code opens a labelled transient buffer that applies, reverts and saves only through the established paths', {timeout:60000}, async()=>{
+  const root=await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(),'runner-decompile-ui-'));
+  const event='code/gml_Object_obj_fixture_Step_0.gml';
+  await fs.mkdir(path.join(root,'code')); await fs.writeFile(path.join(root,event),'value = 0;\n');
+  const fixture=await syntheticInspector(); Object.assign(fixture.state,{liveCode:true,runnerType:'vm'});
+  fixture.state.decompiled.gml_Object_obj_fixture_Step_0='value = 1;\nif (value > 0)\n    value += 1;\n';
+  let ui; const dialogs=[];
+  const until=(page,text)=>page.waitForFunction(t=>document.querySelector('#log').textContent.includes(t),text,{timeout:6000});
+  const decompile=async(page,name)=>{ await page.locator('#runtime-decompile-target').fill(name); await page.locator('#runtime-decompile-submit').click(); };
+  try {
+    ui=await launchFixture([`--workspace=${root}`]); const {page}=ui;
+    page.on('dialog',dialog=>{ dialogs.push(dialog.message()); dialog.accept(); });
+    await connectFixture(page,fixture.pid);
+    await page.getByRole('button',{name:'Runtime Explorer',exact:true}).click();
+    await page.locator('#runtime-scripts-tab').click();
+    await page.getByRole('button',{name:'Decompile live code of gml_Script_fixture_hot'}).waitFor();
+    // Bytes that cannot be interpreted: the error is shown, no buffer opens, nothing is applied.
+    await decompile(page,'gml_Object_obj_bad_Step_0');
+    await until(page,'branch target outside the code');
+    assert.match(dialogs.at(-1),/Nothing in the game is changed/);
+    assert.match(fixture.state.liveCommands.join(''),/^session\ndecompile a{32} \S+ =gml_Object_obj_bad_Step_0\n$/);
+    assert.equal(await page.locator('#tabs .tab').count(),0);
+    // A readable entry opens as a labelled transient buffer (no second authorization prompt).
+    const prompts=dialogs.length;
+    await decompile(page,'gml_Object_obj_fixture_Step_0');
+    await until(page,'Decompiled live VM code: gml_Object_obj_fixture_Step_0');
+    assert.equal(dialogs.length,prompts);
+    assert.match(await page.locator('#document-path').innerText(),/^Decompiled live VM code · gml_Object_obj_fixture_Step_0 · process \d+ · not saved$/);
+    assert.equal(await page.evaluate(()=>ace.edit('code-editor').getValue()),'value = 1;\nif (value > 0)\n    value += 1;\n');
+    assert.match(await page.locator('#resource-inspector').innerText(),/generated, not original source/);
+    assert.equal(await fs.readFile(path.join(root,event),'utf8'),'value = 0;\n');
+    // Apply live sends the edited transient buffer through the existing apply flow.
+    await page.evaluate(()=>ace.edit('code-editor').setValue('value = 5;\n',-1));
+    await page.getByRole('button',{name:'Apply live',exact:true}).click();
+    await until(page,'Applied live: gml_Object_obj_fixture_Step_0 (#17)');
+    assert.match(dialogs.at(-1),/Apply this buffer to the running game/);
+    assert.deepEqual(fixture.state.liveApplies.at(-1),{target:'gml_Object_obj_fixture_Step_0',source:'value = 5;\n'});
+    assert.equal(fixture.state.liveCommands.filter(c=>c.startsWith('session')).length,1,'one live session for decompile and apply');
+    // Decompiling code this editor applied offers the retained source instead of generated code.
+    await page.locator('#show-runtime').click();
+    await decompile(page,'gml_Object_obj_fixture_Step_0');
+    await page.waitForFunction(()=>document.querySelector('#document-path').textContent.startsWith('Applied live source'));
+    assert.ok(dialogs.some(text=>/Open the source you applied/.test(text)));
+    assert.equal(await page.evaluate(()=>ace.edit('code-editor').getValue()),'value = 5;\n');
+    // Revert restores the running code only.
+    await page.getByRole('button',{name:'Revert live',exact:true}).click();
+    await until(page,'Reverted live: gml_Object_obj_fixture_Step_0');
+    assert.match(fixture.state.liveCommands.at(-1),/^revert a{32} \S+ 17\n$/);
+    assert.equal(await fs.readFile(path.join(root,event),'utf8'),'value = 0;\n');
+    // Save writes the matching loose file only, after confirmation, through the workspace save.
+    await page.evaluate(()=>ace.edit('code-editor').setValue('value = 6;\n',-1));
+    await page.locator('#save').click();
+    await until(page,`buffer to ${event}`);
+    assert.match(dialogs.at(-1),new RegExp(`Replace the saved contents of ${event.replace('/','\\/')}`));
+    assert.equal(await fs.readFile(path.join(root,event),'utf8'),'value = 6;\n');
+    // YYC: the action is unavailable with an explicit message; telemetry capabilities are unchanged.
+    fixture.state.runnerType='yyc';
+    await page.locator('#show-runtime').click();
+    await page.waitForFunction(()=>document.querySelector('#runtime-decompile-submit').disabled);
+    assert.match(await page.locator('#runtime-decompile-note').innerText(),/VM-only: this game is YYC/);
+    const sent=fixture.state.liveCommands.length;
+    await page.locator('#runtime-decompile-target').fill('gml_Object_obj_fixture_Step_0');
+    await page.locator('#runtime-decompile-form').evaluate(form=>form.requestSubmit());
+    await page.waitForTimeout(300);
+    assert.equal(fixture.state.liveCommands.length,sent);
   } finally { if(ui) await ui.close(); await fixture.close(); await fs.rm(root,{recursive:true,force:true}); }
 });
 

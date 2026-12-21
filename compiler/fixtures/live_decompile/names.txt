@@ -1,0 +1,9 @@
+# SYNTHETIC runner names for the live decompiler tests (no game data).
+script 0 gml_Script_scr_fixture_add
+script 1 gml_Script_scr_fixture_log
+script 2 gml_Script_FixtureCtor
+asset Object 0 0 obj_fixture_player
+asset Object 0 1 obj_fixture_marker
+asset Sprite 1 0 spr_fixture_icon
+asset Sound 2 3 snd_fixture_beep
+asset Room 3 2 rm_fixture_start

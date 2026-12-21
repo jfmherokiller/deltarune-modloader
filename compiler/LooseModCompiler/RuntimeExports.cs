@@ -109,6 +109,50 @@ public static unsafe class RuntimeExports
     }
 
     static LiveContext liveContext;
+    static NativeRunnerNames liveNames;
+
+    /// <summary>Asset names through the host's callback <c>int name(int assetType, int index, char* out, int capacity)</c>
+    /// (assetType: Underanalyzer's AssetType): the name's length, or a negative value for none.</summary>
+    sealed class NativeAssetNames : IRunnerAssetNames
+    {
+        readonly delegate* unmanaged<int, int, byte*, int, int> _name;
+        public NativeAssetNames(delegate* unmanaged<int, int, byte*, int, int> name) => _name = name;
+        public string AssetName(Underanalyzer.AssetType type, int index)
+        {
+            if (_name == null) return null;
+            byte* buf = stackalloc byte[256];
+            int n = _name((int)type, index, buf, 256);
+            return n > 0 && n < 256 ? Encoding.UTF8.GetString(buf, n) : null;
+        }
+    }
+
+    /// <summary>
+    /// Decompiles a linkable object unlinked from the running game (ROADMAP 68: modloader/include/
+    /// gmlo_unlink.hpp makes it from the VM's live bytecode) into GML, against the live context's
+    /// code generation profile and names (<see cref="SetLiveContext"/>). <paramref name="assetName"/>
+    /// names asset ids (may be null: they stay numbers). There is no data.win fallback: without the
+    /// live context this fails. Runs the host's callbacks on the calling thread (the game thread).
+    /// Returns the GML length in bytes, or -(error length) - 1.
+    /// </summary>
+    [UnmanagedCallersOnly]
+    public static int DecompileLive(byte* gmloText, delegate* unmanaged<int, int, byte*, int, int> assetName, byte* output, int capacity)
+    {
+        try
+        {
+            var text = Utf8(gmloText) ?? "";
+            lock (compileLock)
+            {
+                if (liveContext == null || liveNames == null)
+                    throw new InvalidOperationException("no live compile context: live decompilation needs the runner's names (SetLiveContext); it never reads a data.win");
+                var obj = GmlObject.Parse(text);
+                return Reply(ObjectDecompiler.Decompile(liveContext.Profile, liveNames, new NativeAssetNames(assetName), obj), output, capacity);
+            }
+        }
+        catch (Exception e)
+        {
+            return -Reply(e.GetType().Name + ": " + e.Message, output, capacity) - 1;
+        }
+    }
 
     /// <summary>
     /// Sets up the live compile context: names from <paramref name="lookup"/> (see NativeRunnerNames),
@@ -126,7 +170,8 @@ public static unsafe class RuntimeExports
             lock (compileLock)
             {
                 var profile = CodegenProfile.Load(Utf8(dataPath), Utf8(cachePath), out string how);
-                liveContext = LiveContext.Create(profile, new NativeRunnerNames(lookup));
+                liveNames = new NativeRunnerNames(lookup);
+                liveContext = LiveContext.Create(profile, liveNames);
                 return Reply($"context live {(profile.Yyc ? "YYC" : "VM")}, GMS {profile.Version}, bytecode {profile.Bytecode}, profile {how} in {clock.ElapsedMilliseconds} ms",
                     output, capacity);
             }

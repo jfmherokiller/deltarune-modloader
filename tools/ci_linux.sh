@@ -49,6 +49,10 @@ plugin_tests() {
     FQTEST=external/YYToolkit/YYToolkit/tests/feature_query_test.cpp
     "${CXX:-c++}" -std=c++20 -Wall -Wextra -O1 -g -fsanitize=address,undefined "$FQTEST" -o out/ci/feature-query-asan
     out/ci/feature-query-asan
+    # Live VM decompilation: unlink round trip over the compiler fixtures + malformed buffers (ROADMAP 68).
+    "${CXX:-c++}" -std=c++20 -Wall -Wextra -O1 -g -fsanitize=address,undefined -I modloader/include \
+        modloader/gml_runtime/tests/unlink_test.cpp -o out/ci/unlink-asan
+    out/ci/unlink-asan compiler/fixtures
     endstep
 
     step "plugin DLL load tests under wine"

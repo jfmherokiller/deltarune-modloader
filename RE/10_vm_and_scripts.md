@@ -635,6 +635,40 @@ entry's offset (bytes; a child points at its parent's bytecode), `+0xA0` locals,
   `DoCall` accepts a reference whose type word is `0x1000005` and whose value is a script id
   (`>= 100000`).
 
+## Live decompilation: names for unlinking runtime bytecode (2026-12-21, ROADMAP 68)
+
+Static pass on `DELTARUNE.exe` (2023.6; IDA headless on a copy of the .i64). Live decompilation
+(`modloader/include/gmlo_unlink.hpp`, `runner_names.hpp`) reads a code entry's linked bytecode
+and turns every operand id back into a name. What each id means is the load-time fixup of
+`09_datawin_loader.md` ("CODE fixup") and `compiler/RUNTIME_COMPILER.md` ("Load-time operand
+fixup"); here is where the runner keeps the reverse mapping.
+
+| Operand | Id | Reverse table (DELTARUNE 2023.6) | How `runner_names.hpp` finds it |
+|---|---|---|---|
+| variable (`pop`, `push.v`, `pushloc`, `pushglb`, `pushbltn`; low 27 bits) | `< 100000`: built-in variable index | built-in variable table (`Variable_GetBuiltinName`) | YYTK `GetBuiltinVariableInformation` (name at +0) |
+| | `>= 100000`: `100000 + slot`, one table for self/global/local | `g_UserVarNames` `char*[]` at `0x1408C9EE0`, count `g_UserVarNameCount` (`int32`) right before it at `0x1408C9EDC` | by value: the qword in the exe's data sections whose array holds, at each slot YYTK `GetVariableSlot` reports for a dozen VARI names (read from the loaded data.win image), that name; count at pointer − 4 |
+| function (`call.i`; `push.i` before `conv.i.v`/`pop.v.i`) | `< 100000`: built-in routine index | `the_functions`: `RFunction[]` of 24 bytes `{char*, routine, argc, usage}` (80-byte `{char[64], ...}` on older runners) | by value from routines whose index and address YYTK reports; every answer checked back with `GetNamedRoutineIndex` |
+| | `>= 100000`: `100000 + script index` | the script table (above): `CScript+0x28 m_Name` | YYTK `GetScriptData` |
+| string (`push.s`) | runtime string index | the string table (`image + table[i] + 4`) | `gmlo::RunnerStrings::Text` |
+
+`Variable_GetName` (`0x1401BFB50`) is the runner's own reverse lookup: index `< 100000` →
+`Variable_GetBuiltinName`, else `g_UserVarNames[idx - 100000]` bounded by the count. When
+`g_UseAltVarNameTable` (`0x1406A9CF5`) is set it uses `g_UserVarNamesAlt` (`0x1405FCD08`, bounds at
+`0x1405FCCF8`/`0x1405FCCFC`, fallback search through `0x1408C9EE8`) instead; an unknown index gives
+`"<unknown variable>"`. The name → id direction is `0x1401BF870` (`Variable_GetBuiltinId`, then a
+linear search of `g_UserVarNames`, `+ 100000`). The var-hash slot's +8 field is this index. Which
+table DELTARUNE uses at run time is not confirmed; the by-value search finds whichever array
+holds the names, and fails cleanly if neither layout matches.
+
+What cannot come back: the instance type of a self/other/object access (the instruction only
+says self, so the object is recovered from the stack), the names of locals the compiler did not
+record, comments, macros and enum names. A function used as a value is a plain integer before
+2024.2: `push.i 100503` is taken for a script when the next instruction converts it (`conv.i.v`)
+or stores it (`pop.v.i`) and the id is a script; either reading compiles to the same bytes.
+Child entries (`gml_Script_*` of 2.3 function declarations) share their parent's VMBuffer at
+`CCode+0x9C` = their byte offset; the parent is the entry with the same bytecode pointer and
+offset 0, preferring the `gml_GlobalScript_*` name.
+
 ## Not yet done / next steps
 - A real mod-loader would need to *load new bytecode from a loose file* rather than
   only redirecting between already-compiled in-`data.win` scripts — this test proves

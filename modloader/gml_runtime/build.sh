@@ -14,5 +14,9 @@ bash ../build_yytk_plugin.sh . LiveContextProbe tests/LiveContextProbe.cpp sourc
 source ../../tools/clang-cl-env.sh
 clang-cl "${CLCOMMON[@]}" /std:c++latest /EHsc /O2 /MD /W3 /DNDEBUG /DNOMINMAX /Fobuild/ \
     source/ClrHost.cpp tests/clrhost-test.cpp /Fe:build/clrhost-test.exe /link "${LINKCOMMON[@]}"
-if command -v g++ >/dev/null; then g++ -std=c++20 -O1 -Wall source/ClrHost.cpp tests/clrhost-test.cpp -ldl -o build/clrhost-test; fi
+if command -v g++ >/dev/null; then
+    g++ -std=c++20 -O1 -Wall source/ClrHost.cpp tests/clrhost-test.cpp -ldl -o build/clrhost-test
+    # live decompilation: unlink round trip + malformed buffers (ROADMAP 68), host only
+    g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I ../include tests/unlink_test.cpp -o build/unlink-test
+fi
 echo "Built modloader/gml_runtime/build/{GmlRuntimeProbe.dll,LiveReplaceProbe.dll,FunctionDeclProbe.dll,LiveContextProbe.dll,clrhost-test.exe} - NOT INSTALLED"
