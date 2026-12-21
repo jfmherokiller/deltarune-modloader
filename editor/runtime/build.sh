@@ -35,7 +35,7 @@ if [[ "${1:-}" == test ]]; then
     "${CXX[@]}" /std:c++20 tests/live-code.cpp source/LiveCode.cpp source/RuntimeBridge.cpp \
         /Fe:build/live-code-tests.exe /link "${LINKCOMMON[@]}" "${LIBS[@]}"
     run live-code-tests.exe
-    "${CXX[@]}" /std:c++20 tests/automation.cpp source/Automation.cpp source/LiveCode.cpp source/InspectorProtocol.cpp source/RuntimeBridge.cpp \
+    "${CXX[@]}" /std:c++20 tests/automation-protocol.cpp source/Automation.cpp source/LiveCode.cpp source/InspectorProtocol.cpp source/RuntimeBridge.cpp \
         /Fe:build/automation-tests.exe /link "${LINKCOMMON[@]}" "${LIBS[@]}"
     run automation-tests.exe
     exit 0

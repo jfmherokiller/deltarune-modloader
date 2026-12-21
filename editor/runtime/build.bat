@@ -32,6 +32,6 @@ cl /nologo /std:c++20 /EHsc /O2 /MD /W4 /DNOMINMAX /I tests\fake /Fobuild\ /Fdbu
 build\scalar-write-tests.exe
 cl /nologo /std:c++20 /EHsc /O2 /MD /W4 /DNOMINMAX /Fobuild\ /Fdbuild\ tests\live-code.cpp source\LiveCode.cpp source\RuntimeBridge.cpp /link /OUT:build\live-code-tests.exe user32.lib advapi32.lib ws2_32.lib bcrypt.lib || exit /b 1
 build\live-code-tests.exe || exit /b 1
-cl /nologo /std:c++20 /EHsc /O2 /MD /W4 /DNOMINMAX /Fobuild\ /Fdbuild\ tests\automation.cpp source\Automation.cpp source\LiveCode.cpp source\InspectorProtocol.cpp source\RuntimeBridge.cpp /link /OUT:build\automation-tests.exe user32.lib advapi32.lib ws2_32.lib bcrypt.lib || exit /b 1
+cl /nologo /std:c++20 /EHsc /O2 /MD /W4 /DNOMINMAX /Fobuild\ /Fdbuild\ tests\automation-protocol.cpp source\Automation.cpp source\LiveCode.cpp source\InspectorProtocol.cpp source\RuntimeBridge.cpp /link /OUT:build\automation-tests.exe user32.lib advapi32.lib ws2_32.lib bcrypt.lib || exit /b 1
 build\automation-tests.exe || exit /b 1
 exit /b %errorlevel%
