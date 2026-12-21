@@ -2,9 +2,9 @@
 #include <cstdio>
 #include <set>
 namespace RunnerEditor {
-std::string InspectText(std::string_view input) {
+std::string InspectText(std::string_view input, size_t maxBytes) {
     std::string out;
-    for (size_t i = 0; i < input.size() && out.size() < InspectorTextBytes;) {
+    for (size_t i = 0; i < input.size() && out.size() < maxBytes;) {
         const auto c = static_cast<unsigned char>(input[i]);
         size_t n = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
         bool valid = n && i + n <= input.size();
@@ -14,13 +14,13 @@ std::string InspectText(std::string_view input) {
             valid = !(c == 0xe0 && b < 0xa0) && !(c == 0xed && b >= 0xa0) && !(c == 0xf0 && b < 0x90) && !(c == 0xf4 && b >= 0x90);
         }
         if (!valid) { out += '?'; ++i; continue; }
-        if (out.size() + n > InspectorTextBytes) break;
+        if (out.size() + n > maxBytes) break;
         out.append(input.substr(i, n)); i += n;
     }
     return out;
 }
-std::string InspectJsonString(std::string_view value) {
-    const auto text = InspectText(value);
+std::string InspectJsonString(std::string_view value, size_t maxBytes) {
+    const auto text = InspectText(value, maxBytes);
     std::string out = "\"";
     constexpr char hex[] = "0123456789abcdef";
     for (unsigned char c : text) {

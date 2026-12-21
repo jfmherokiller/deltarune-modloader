@@ -21,7 +21,7 @@ Labels used below:
 | YYToolkit | runtime glue / Il2CppInterop core | fork `deltarune`, PRs upstream | runner detection, built-ins, `ExecuteCodeObject` (PR #91) |
 | script registry + hooks by name | Harmony + interop | `modloader/yyc_interop` (`script_hooks.hpp`) | observe/redirect by name on VM and YYC, verified on both; full detours on YYC only |
 | plugin host: config, logging, load order, dependencies | BepInEx chainloader | `modloader/modhost` (ModHost) | manifests, runner/game filters, dependencies, config path, shared log; verified on VM and YYC |
-| tool bridge (pipe/TCP relay) | (UnityExplorer, debuggers) | `editor/runtime` (RunnerEditor) | read-only telemetry and inspector; verified on VM and YYC |
+| tool bridge (pipe/TCP relay) | (UnityExplorer, debuggers) | `editor/runtime` (RunnerEditor) | read-only telemetry/inspector, opt-in automation channel (keys/wait/text/eval); verified telemetry on VM and YYC |
 | loose GML at runtime | (ScriptEngine) | `compiler/` + `ExecuteCodeObject` | compiled snippets are linked and run on both runners (`gmlo_link.hpp`) through one shared runtime per process (`gml_runtime.hpp`, Aurie interface `GmlRuntime`); script replacement missing |
 
 What belongs upstream: only generic, runner-agnostic primitives (execute code, runner type, script
@@ -798,3 +798,14 @@ How:
 | Aurie #23 fix | upstream PR if the maintainer picks an approach | design choice in Aurie |
 | ModHost, RunnerEditor, loader, interop headers, DELTARUNE parts | this repo | framework layer on top of YYToolkit, like BepInEx |
 | `yyc_vm_probe`, dumpers | this repo | research tools |
+
+## 69. **[feature, M] Game automation protocol (`t_20e08a21`)**
+
+Add the opt-in `RunnerAuto-<pid>` channel without adding a transport: same-user pipe ACL on
+Windows and the existing local token relay as `auto` under Wine/Proton. A fresh session nonce is
+required for every request; `input` and `eval` additionally require explicit per-session enable.
+Drive the runner at `EVENT_FRAME`: bounded `keyboard_key_press/release`, wait conditions, a
+bounded double-buffered `draw_text*` record, and `gmlrt::CompileAndRun` with game-thread result
+formatting. Cover grammar, nonce/enable, bounds, waits and text buffers against a fake backend.
+Live acceptance is the launcher → Chapter 5 input/wait/text/eval route using a release/MSVC DLL;
+record it once executed.

@@ -4,12 +4,11 @@
 #include <charconv>
 #include <vector>
 namespace RunnerEditor {
-namespace {
-bool Hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
-bool Nonce(std::string_view s) { return s.size() == LiveNonceHex && std::all_of(s.begin(), s.end(), Hex); }
-bool Id(std::string_view s) { return !s.empty() && s.size() <= 64 && std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum((unsigned char)c) || c == '-'; }); }
+// Line grammar shared with the automation channel (declared in LiveCode.hpp).
+bool LineNonce(std::string_view s) { return s.size() == LiveNonceHex && std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }); }
+bool LineRequestId(std::string_view s) { return !s.empty() && s.size() <= 64 && std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum((unsigned char)c) || c == '-'; }); }
 // '=' then percent-encoding outside [A-Za-z0-9._~-] (the same grammar as ScalarWrite.cpp).
-bool Field(std::string_view token, std::string& out, size_t max) {
+bool LineField(std::string_view token, std::string& out, size_t max) {
     if (token.size() < 1 || token[0] != '=') return false;
     out.clear(); out.reserve(token.size() - 1);
     for (size_t i = 1; i < token.size(); ++i) {
@@ -24,8 +23,14 @@ bool Field(std::string_view token, std::string& out, size_t max) {
     }
     return true;
 }
-bool Token(std::string_view& line, std::string_view& out) { if(line.empty()) return false; auto n=line.find(' '); out=line.substr(0,n); line=n==std::string_view::npos?std::string_view{}:line.substr(n+1); return !out.empty() && (n==std::string_view::npos||!line.empty()); }
-bool Same(std::string_view a, std::string_view b) { if(a.size()!=b.size()||a.empty()) return false; unsigned char d=0; for(size_t i=0;i<a.size();++i)d|=a[i]^b[i];return !d; }
+bool LineToken(std::string_view& line, std::string_view& out) { if(line.empty()) return false; auto n=line.find(' '); out=line.substr(0,n); line=n==std::string_view::npos?std::string_view{}:line.substr(n+1); return !out.empty() && (n==std::string_view::npos||!line.empty()); }
+bool SameSecret(std::string_view a, std::string_view b) { if(a.size()!=b.size()||a.empty()) return false; unsigned char d=0; for(size_t i=0;i<a.size();++i)d|=a[i]^b[i];return !d; }
+namespace {
+bool Nonce(std::string_view s) { return LineNonce(s); }
+bool Id(std::string_view s) { return LineRequestId(s); }
+bool Field(std::string_view token, std::string& out, size_t max) { return LineField(token, out, max); }
+bool Token(std::string_view& line, std::string_view& out) { return LineToken(line, out); }
+bool Same(std::string_view a, std::string_view b) { return SameSecret(a, b); }
 std::string Json(std::string_view s) { std::string r="\""; for(unsigned char c:s) { if(c=='"')r+="\\\""; else if(c=='\\')r+="\\\\"; else if(c=='\n')r+="\\n"; else if(c=='\r')r+="\\r"; else if(c=='\t')r+="\\t"; else if(c<32) r+="?"; else r+=char(c); } return r+'"'; }
 const char* Op(LiveOp o) { return o==LiveOp::Session?"session":o==LiveOp::Apply?"apply":o==LiveOp::Revert?"revert":o==LiveOp::Release?"release":o==LiveOp::Heartbeat?"heartbeat":o==LiveOp::Decompile?"decompile":"status"; }
 // Script and code entry names (gml_Script_x, gml_Object_obj_Step_0, scr_x).

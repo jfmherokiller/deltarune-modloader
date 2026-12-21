@@ -11,6 +11,7 @@
 #include "InspectorSampler.hpp"
 #include "ScalarWriter.hpp"
 #include "LiveCode.hpp"
+#include "AutomationBackend.hpp"
 #include "../../../modloader/include/gml_runtime.hpp"
 #include "../../../modloader/yyc_interop/include/script_hooks.hpp"
 #include <bcrypt.h>
@@ -29,8 +30,14 @@ static InspectorBridge* g_CheatEngine = nullptr; // RunnerCE-<pid>: same sampler
 static TcpRelay* g_Relay = nullptr; // Wine/Proton only: loopback relay for native Linux editors
 static InspectorBridge* g_Mutate = nullptr; // RunnerMutate-<pid>: Tier B scalar writes
 static InspectorBridge* g_Live = nullptr;   // RunnerLive-<pid>: authorized live GML replacement
+static InspectorBridge* g_Auto = nullptr;   // RunnerAuto-<pid>: opt-in game automation
 static ScalarWriter* g_Writer = nullptr;    // game-thread only after registration
 static LiveCodeWriter* g_LiveWriter = nullptr;
+static GameAutomationBackend* g_AutoBackend = nullptr;
+static AutomationController* g_Automation = nullptr;
+static std::shared_ptr<InspectJob> g_AutoPending; // an in-flight wait; completed on EVENT_FRAME
+static AurieModule* g_Module = nullptr;
+static bool g_AutoStarted = false;
 static bool g_MutateStarted = false;
 static bool g_InspectorStarted = false; // fixed before callback registration
 static bool g_CheatEngineStarted = false;
@@ -98,6 +105,8 @@ static bool SampleProtected() {
 static void Serve(InspectorBridge* bridge);
 static void ServeMutations();
 static void ServeLive();
+static void ServeAutomationFrame();
+static bool AutomationEnabled();
 static bool g_DeferredInit = false, g_StartCompiler = false;
 // Hooks and the CLR start on the game thread, never in ModuleInitialize: there the game's main
 // thread already runs, and on YYC call counting creates up to 64 inline detours. Aurie freezes
@@ -108,6 +117,9 @@ static bool g_DeferredInit = false, g_StartCompiler = false;
 static void DeferredInit() {
     g_DeferredInit = true;
     gm::EnableCallCounting();
+    // draw_text hooks need the runner's built-in table and are created on the established game
+    // thread. No automation request can execute before the EVENT_FRAME callback consumes it.
+    if (g_AutoBackend && g_Automation) g_AutoBackend->Install(&g_Automation->Text());
     if (g_StartCompiler) gmlrt::StartCompiler();
 }
 static void CodeCallback(FWCodeEvent&) {
@@ -178,6 +190,47 @@ static void ServeLive() {
         catch (...) { job->stage.store(InspectJob::Expired); SetEvent(job->done); }
     }
 }
+// EVENT_FRAME is dispatched by the pinned YYToolkit fork after drawing/Present. This is the only
+// place automation reads or changes runner state: a key action is therefore consumed once per
+// frame, draw text is double-buffered after it was drawn, and a wait is sampled once per frame.
+static void ServeAutomationFrame() {
+    if (!g_AutoStarted || !g_Automation || !g_Auto) return;
+    const uint64_t now = GetTickCount64();
+    try {
+        std::string reply;
+        if (g_AutoPending) {
+            if (g_AutoPending->abandoned.load(std::memory_order_acquire)) { g_Automation->Abandon(); g_AutoPending.reset(); }
+            else if (g_Automation->Tick(now, reply)) { g_Auto->Complete(g_AutoPending, std::move(reply)); g_AutoPending.reset(); }
+        }
+        if (!g_AutoPending) if (auto job = g_Auto->Take()) {
+            const bool done = g_Automation->Begin(job->automation, now, reply);
+            if (done) g_Auto->Complete(job, std::move(reply)); else g_AutoPending = std::move(job);
+        }
+        g_Automation->FrameBoundary();
+    } catch (...) {
+        if (g_AutoPending) { g_AutoPending->stage.store(InspectJob::Expired); SetEvent(g_AutoPending->done); g_AutoPending.reset(); }
+    }
+}
+static void FrameCallback(FWFrame&) {
+    if (g_Stopping.load(std::memory_order_acquire) || g_InCallback) return;
+    const DWORD current = GetCurrentThreadId();
+    if (g_GameThread.load(std::memory_order_acquire) != current) return;
+    g_ActiveCallbacks.fetch_add(1);
+    g_InCallback = true;
+    ServeAutomationFrame();
+    g_InCallback = false;
+    g_ActiveCallbacks.fetch_sub(1);
+}
+static bool AutomationEnabled() {
+    char env[4]{};
+    if (GetEnvironmentVariableA("RUNNER_AUTOMATION", env, sizeof(env)) && strcmp(env, "1") == 0) return true;
+    wchar_t exe[MAX_PATH * 2]{}; const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+    if (!n || n >= MAX_PATH * 2) return false;
+    std::wstring path(exe, n); const auto slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return false;
+    path.resize(slash); path += L"\\mods\\modloader.ini";
+    return GetPrivateProfileIntW(L"editor", L"automation", 0, path.c_str()) == 1;
+}
 static bool RandomNonce(std::string& nonce) {
     unsigned char random[MutateNonceHex / 2]{};
     if (BCryptGenRandom(nullptr, random, sizeof(random), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return false;
@@ -192,6 +245,7 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
     UNREFERENCED_PARAMETER(ModulePath);
     if (g_Bridge) return AURIE_MODULE_INITIALIZATION_FAILED; // pinned hot reload is unsupported
     g_Yytk = GetInterface();
+    g_Module = Module;
     if (!g_Yytk) return AURIE_MODULE_DEPENDENCY_NOT_RESOLVED;
     short major = 0, minor = 0, patch = 0;
     g_Yytk->QueryVersion(major, minor, patch);
@@ -242,6 +296,19 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
             }
         } catch (...) { g_MutateStarted = false; }
     }
+    // Game automation is deliberately off by default. Unlike scalar writes, enabling it has no
+    // relationship to RUNNER_EDITOR_WRITES: users opt in with [editor] automation=1 or the exact
+    // RUNNER_AUTOMATION=1 environment variable, then each pipe session explicitly enables input
+    // and/or eval. Its bridge is started before the relay so Linux gets the same authenticated path.
+    if (AutomationEnabled()) {
+        try {
+            g_AutoBackend = new GameAutomationBackend(g_Yytk, g_Module, &g_RunnerType);
+            g_Automation = new AutomationController(*g_AutoBackend);
+            g_Auto = new InspectorBridge(InspectorChannel::Automation);
+            g_AutoStarted = g_Auto->Start();
+            if (!g_AutoStarted) { delete g_Auto; g_Auto = nullptr; }
+        } catch (...) { g_AutoStarted = false; }
+    }
     // Optional, Wine only (RUNNER_EDITOR_RELAY=0 disables): failure leaves the pipes untouched.
     char relayFlag[4]{};
     GetEnvironmentVariableA("RUNNER_EDITOR_RELAY", relayFlag, sizeof(relayFlag));
@@ -259,7 +326,11 @@ EXPORTED AurieStatus ModuleInitialize(IN AurieModule* Module, IN const fs::path&
         catch (...) { g_Relay = nullptr; }
     }
     const auto status = g_Yytk->CreateCallback(Module, EVENT_OBJECT_CALL, CodeCallback, 0);
-    if (!AurieSuccess(status)) { if (g_Relay) g_Relay->Stop(); if (g_Live) g_Live->Stop(); if (g_Mutate) g_Mutate->Stop(); if (g_CheatEngine) g_CheatEngine->Stop(); if (g_Inspector) g_Inspector->Stop(); g_Bridge->Stop(); return status; }
+    if (!AurieSuccess(status)) { if (g_Relay) g_Relay->Stop(); if (g_Auto) g_Auto->Stop(); if (g_Live) g_Live->Stop(); if (g_Mutate) g_Mutate->Stop(); if (g_CheatEngine) g_CheatEngine->Stop(); if (g_Inspector) g_Inspector->Stop(); g_Bridge->Stop(); return status; }
+    if (g_AutoStarted) {
+        const auto frameStatus = g_Yytk->CreateCallback(Module, EVENT_FRAME, FrameCallback, 0);
+        if (!AurieSuccess(frameStatus)) { g_Auto->Stop(); g_AutoStarted = false; }
+    }
     g_Stopping.store(false, std::memory_order_release);
     return AURIE_SUCCESS;
 }
@@ -272,6 +343,10 @@ EXPORTED AurieStatus ModuleUnload(IN AurieModule* Module, IN const fs::path& Mod
     // A parked/in-flight game callback cannot be forcibly joined: retain the pinned
     // code and cache instead. Worker Stop is independently bounded and cancellable.
     if (g_Relay) g_Relay->Stop(); // pipe client: stop before the pipe servers
+    if (g_Automation && g_AutoPending && g_GameThread.load() == GetCurrentThreadId()) {
+        std::string ignored; g_Automation->End("gameExit", ignored);
+    }
+    if (g_Auto) g_Auto->Stop();
     if (g_LiveWriter && g_GameThread.load() == GetCurrentThreadId()) g_LiveWriter->RevertAll();
     if (g_Live) g_Live->Stop();
     if (g_Mutate) g_Mutate->Stop();

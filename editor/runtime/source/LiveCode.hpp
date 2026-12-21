@@ -35,6 +35,14 @@ struct LiveResponse {
 };
 struct LiveDecompiled { std::string source, entry, dataDir; uint32_t bytes = 0; uint64_t digest = 0; int liveId = 0; bool body = false; };
 bool ParseLiveRequest(std::string_view line, LiveRequest& out);
+// Line grammar shared by the live and automation channels: a 32-hex nonce, a request id of at most
+// 64 [A-Za-z0-9-], the next space-separated token, an `=`-prefixed percent-encoded field (no NUL,
+// at most `max` decoded bytes) and a constant-time secret comparison.
+bool LineNonce(std::string_view s);
+bool LineRequestId(std::string_view s);
+bool LineToken(std::string_view& line, std::string_view& out);
+bool LineField(std::string_view token, std::string& out, size_t max);
+bool SameSecret(std::string_view a, std::string_view b);
 // The decompile reply's dataDir from the process command line (`-game <path to data.win>`, quoted or
 // not, relative to the game folder or absolute) and the game folder: "." without -game, a
 // '/'-separated relative folder inside the game folder, or "" when it is outside or not plain ASCII.

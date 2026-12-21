@@ -3,6 +3,7 @@
 #include "InspectorProtocol.hpp"
 #include "ScalarWrite.hpp"
 #include "LiveCode.hpp"
+#include "Automation.hpp"
 #include <atomic>
 #include <memory>
 namespace RunnerEditor {
@@ -10,9 +11,12 @@ std::wstring InspectorPipeName(DWORD pid);
 std::wstring CheatEnginePipeName(DWORD pid); // address-bearing, length-prefixed frames
 std::wstring MutatePipeName(DWORD pid);      // Tier B scalar writes (ROADMAP 13)
 std::wstring LivePipeName(DWORD pid);        // Tier E live GML replacement (ROADMAP 16)
+std::wstring AutomationPipeName(DWORD pid);  // game automation (ROADMAP 69), opt-in
 // Inspect: read-only pages. CheatEngine: same pages with addresses. Mutate: write/session/status
 // lines (ScalarWrite.hpp); the job carries a parsed MutateRequest and an encoded reply.
-enum class InspectorChannel { Inspect, CheatEngine, Mutate, Live };
+// Automation: Automation.hpp lines; a `wait` job stays dispatched on the game thread for up to its
+// timeout, so its deadline is the wait's timeout plus AutoWaitSlackMs.
+enum class InspectorChannel { Inspect, CheatEngine, Mutate, Live, Automation };
 struct InspectJob {
     enum Stage { Queued, Dispatched, Ready, Expired };
     InspectRequest request;
@@ -23,6 +27,9 @@ struct InspectJob {
     std::string mutateReply;  // Mutate channel only: EncodeMutateResponse output
     LiveRequest live;         // Live channel only
     std::string liveReply;    // Live channel only: EncodeLiveResponse output
+    AutoRequest automation;   // Automation channel only (its reply goes in mutateReply)
+    std::atomic<bool> abandoned{false}; // the worker gave up on the client (disconnect, deadline)
+    std::atomic<bool> delivered{false}; // the worker finished writing the reply
     HANDLE done = nullptr;
     InspectJob();
     ~InspectJob();

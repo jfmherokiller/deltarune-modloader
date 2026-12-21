@@ -10,9 +10,9 @@ bool RunningUnderWine();
 //   $RUNNER_STUDIO_RUNTIME_DIR, else $XDG_CACHE_HOME/runner-studio,
 //   else $HOME/.cache/runner-studio  ->  RunnerEditor-<windows pid>.json
 // (XDG_RUNTIME_DIR is private inside Steam's pressure-vessel container; the home is shared.)
-// Request: "RUNNER-RELAY/1 <token> snapshot\n" or "RUNNER-RELAY/1 <token> inspect\n<line>\n".
-// The relay is a pipe client only: the pipe servers keep doing all parsing/validation,
-// so it adds no command surface. The Cheat Engine pipe is not relayed.
+// Request: "RUNNER-RELAY/1 <token> snapshot\n", or one authenticated `inspect`, `mutate`,
+// `live`, or `auto` request line. The relay adds no parser or privilege: it only forwards to the
+// corresponding same-user named pipe. The Cheat Engine pipe is not relayed.
 class TcpRelay {
 public:
     TcpRelay();

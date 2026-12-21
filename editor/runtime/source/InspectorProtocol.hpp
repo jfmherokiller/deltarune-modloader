@@ -33,8 +33,10 @@ struct InspectResponse {
     uint64_t sampledAt = 0, sampledTick = 0;
 };
 // UTF-8 validation/truncation, never split code points or disclose pointer payloads.
-std::string InspectText(std::string_view input);
-// JSON string literal of InspectText(input).
-std::string InspectJsonString(std::string_view input);
+// `maxBytes` defaults to the inspector's 512-byte field limit (the automation channel's eval
+// results pass a larger bound).
+std::string InspectText(std::string_view input, size_t maxBytes = InspectorTextBytes);
+// JSON string literal of InspectText(input, maxBytes).
+std::string InspectJsonString(std::string_view input, size_t maxBytes = InspectorTextBytes);
 std::string EncodeInspectResponse(const InspectResponse& value, uint64_t nowTick);
 }

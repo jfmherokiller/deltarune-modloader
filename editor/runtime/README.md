@@ -3,7 +3,8 @@
 This is a generic x64 Aurie/YYToolkit **v5** plugin for Runner Studio. It is not
 specific to DELTARUNE. Building it does **not** install, inject, launch, close, or
 change any game. No code execution, arbitrary commands, global writes, asset
-replacement, or screenshot endpoint exists.
+replacement, or screenshot endpoint exists unless the owner explicitly enables the
+separate, local-only automation channel described below.
 
 ## Build and verify
 
@@ -384,3 +385,37 @@ game's environment disables it, and telemetry then omits `writeScalars`.
 * `external/YYToolkit/YYToolkit/source/YYTK/Module Interface/MI.hpp`: callback dispatch.
 
 No Dwarf game directory was inspected or modified by this component's work.
+
+## Automation channel (ROADMAP 69, `t_20e08a21`)
+
+`RunnerAuto-<pid>` is **off by default**. Enable it only with `[editor] automation=1` in
+`mods\\modloader.ini`, or `RUNNER_AUTOMATION=1` before game launch. It uses the existing
+current-user pipe ACL; under Wine/Proton it is relayed as `RUNNER-RELAY/1 <token> auto` over the
+existing loopback/token relay. No network listener or second transport is introduced.
+
+Every request is one UTF-8 newline line. Text/source fields are `=` followed by strict
+percent-encoding. Begin with `session`; it returns a fresh 32-lowercase-hex nonce and clears every
+previous enable/key state. All subsequent operations use `<nonce> <request-id>`; request IDs are at
+most 64 `[A-Za-z0-9-]`. `enable ... input,eval` explicitly grants the two side-effecting abilities
+for that nonce only. Nothing is persisted.
+
+| op | form after nonce/id | result |
+|---|---|---|
+| `state` | none | PID, frame/fps, room/data folder, runner type, availability, queued/held keys and text hook state |
+| `keys` | `key[:frames]`, `key+`, `key-`, or `_:frames` | runner `keyboard_key_press/release`, queued to max 256 actions; letters/digits, `vk_` names and `#1..255` are accepted |
+| `wait` | `<1..120000 ms> <room|any> =<condition>` | reply at `met`, `timeout`, `roomChanged`, `gameExit`, or evaluation error; reports frame, elapsed time and last observed values |
+| `text` | optional `=<substring>` | last completed draw frame: bounded text/x/y/font/order/function entries, `dropped`/`bounded` and `more` flags |
+| `eval` | `expr|code global|<instance-id> =<source>` | GmlRuntime result (or compile/runtime error); requires `enable ... eval` |
+
+Conditions are `room == name`, `instance_exists(name)` (optionally `!`), `global.name[index] <op>
+literal`, `text contains string`, or `frames >= N`. Text is captured by the shared Aurie hook
+facility around available `draw_text*` routines, double-buffered at `EVENT_FRAME`; values are only
+accepted as known `VALUE_STRING` and UTF-8-cleaned. Each frame admits 2,000 entries / 256 KiB (512
+bytes/item). Eval source is at most 16 KiB, a reply at most 1 MiB, and eval stops after an exception
+that might have left the runner VM mid-unwind. All runner work, including requests and waits, runs
+once per `EVENT_FRAME`; pipe/relay workers only parse, queue and await copied responses.
+
+Synthetic coverage is `tests/automation.cpp`: grammar, nonce/enable, bounded key queue, wait
+outcomes, text double buffering/bounds and eval are faked without game code. Live acceptance is
+tracked separately: a release/MSVC DLL must be installed before exercising the launcher → Chapter 5
+`keys z z`, room wait, visible menu text and `global.chapter` evaluation.

@@ -174,16 +174,17 @@ bool ConstantTimeEqual(std::string_view a, std::string_view b) {
     for (size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
     return diff == 0;
 }
-// Overlapped pipe I/O bounded by `deadline` and the stop event; buffers outlive cancellation.
-bool PipeIo(HANDLE pipe, HANDLE stop, HANDLE event, bool write, char* data, DWORD size, uint64_t deadline, DWORD& count) {
+// Overlapped pipe I/O bounded by `deadline`, the stop event and an optional `cancel` event (the
+// automation channel's TCP client closing); buffers outlive cancellation.
+bool PipeIo(HANDLE pipe, HANDLE stop, HANDLE event, bool write, char* data, DWORD size, uint64_t deadline, DWORD& count, HANDLE cancel = nullptr) {
     ResetEvent(event);
     OVERLAPPED op{}; op.hEvent = event; count = 0;
     BOOL done = write ? WriteFile(pipe, data, size, &count, &op) : ReadFile(pipe, data, size, &count, &op);
     if (done) return true;
     if (GetLastError() != ERROR_IO_PENDING) return false;
     const uint64_t now = GetTickCount64();
-    HANDLE waits[] = {stop, event};
-    if (now < deadline && WaitForMultipleObjects(2, waits, FALSE, static_cast<DWORD>(deadline - now)) == WAIT_OBJECT_0 + 1)
+    HANDLE waits[] = {stop, event, cancel};
+    if (now < deadline && WaitForMultipleObjects(cancel ? 3 : 2, waits, FALSE, static_cast<DWORD>(deadline - now)) == WAIT_OBJECT_0 + 1)
         return GetOverlappedResult(pipe, &op, &count, FALSE) != FALSE;
     CancelIoEx(pipe, &op);
     GetOverlappedResult(pipe, &op, &count, TRUE);
@@ -294,13 +295,13 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
     const DWORD timeout = ReadTimeoutMs;
     setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
     setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-    // Header line, then (inspect/mutate only) exactly one request line. Nothing else may follow.
-    static_assert(LiveMaxRequest >= MutateMaxRequest && MutateMaxRequest >= InspectorMaxRequest);
+    // Header line, then (inspect/mutate/live/auto) exactly one request line. Nothing else may follow.
+    static_assert(LiveMaxRequest >= AutoMaxRequest && AutoMaxRequest >= MutateMaxRequest && MutateMaxRequest >= InspectorMaxRequest);
     std::vector<char> storage(HeaderMax + LiveMaxRequest + 2);
     char* const bytes = storage.data();
     size_t used = 0, header = std::string_view::npos, capacity = HeaderMax + InspectorMaxRequest + 2;
     const uint64_t readDeadline = GetTickCount64() + ReadTimeoutMs;
-    bool inspect = false, mutate = false, live = false, ping = false, complete = false;
+    bool inspect = false, mutate = false, live = false, automation = false, ping = false, complete = false;
     while (!complete && used < capacity && GetTickCount64() < readDeadline) {
         const int n = recv(client, bytes + used, static_cast<int>(capacity - used), 0);
         if (n <= 0) return;
@@ -318,7 +319,8 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
             if (channel == "ping") ping = true;
             else if (channel == "inspect") inspect = true;
             else if (channel == "mutate") { inspect = mutate = true; capacity = HeaderMax + MutateMaxRequest + 2; }
-            else if (channel == "live") { inspect = live = true; capacity = storage.size(); }
+            else if (channel == "live") { inspect = live = true; capacity = HeaderMax + LiveMaxRequest + 2; }
+            else if (channel == "auto") { inspect = automation = true; capacity = storage.size(); }
             else if (channel != "snapshot") return;
         }
         const size_t end = inspect ? view.find('\n', header + 1) : header;
@@ -338,17 +340,18 @@ static void Serve(SOCKET client, HANDLE stop, HANDLE ioEvent, const std::string&
         return;
     }
     const DWORD pid = GetCurrentProcessId();
-    HANDLE pipe = OpenPipe(live ? LivePipeName(pid) : mutate ? MutatePipeName(pid) : inspect ? InspectorPipeName(pid) : PipeName(pid));
+    HANDLE pipe = OpenPipe(automation ? AutomationPipeName(pid) : live ? LivePipeName(pid) : mutate ? MutatePipeName(pid) : inspect ? InspectorPipeName(pid) : PipeName(pid));
     if (pipe == INVALID_HANDLE_VALUE) return;
-    // A live apply compiles on the game thread; wait for its reply as long as the pipe server does.
-    const uint64_t deadline = GetTickCount64() + (live ? LiveJobMilliseconds + 1000 : PipeTimeoutMs);
+    // A live compile or an automation wait executes on the game thread; match the channel's own
+    // transport deadline. The relay still remains loopback + token authenticated.
+    const uint64_t deadline = GetTickCount64() + (automation ? AutoWaitMaxMs + AutoWaitSlackMs + 1000 : live ? LiveJobMilliseconds + 1000 : PipeTimeoutMs);
     DWORD count = 0;
     bool ok = true;
     if (inspect) {
         const DWORD length = static_cast<DWORD>(used - header - 1);
         ok = PipeIo(pipe, stop, ioEvent, true, bytes + header + 1, length, deadline, count) && count == length;
     }
-    const size_t limit = live ? LiveMaxResponse : mutate ? MutateMaxResponse : inspect ? InspectorMaxResponse : MaxMessageBytes;
+    const size_t limit = automation ? AutoMaxResponse : live ? LiveMaxResponse : mutate ? MutateMaxResponse : inspect ? InspectorMaxResponse : MaxMessageBytes;
     std::string response;
     char chunk[8192];
     while (ok && response.size() <= limit && response.find('\n') == std::string::npos) {

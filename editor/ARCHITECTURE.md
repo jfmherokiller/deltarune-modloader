@@ -145,3 +145,8 @@ operations, separate from Open Mod and Save.
    a narrow loose-project adapter. Do not confuse Ace syntax mode with GMEdit parity.
 6. Implement asset mutation and VM/YYC code replacement as separate tested backends.
 7. Add room editing, visual asset tools, and dockable documents.
+8. **[feature, M] Automation protocol (`t_20e08a21`).** Opt-in `RunnerAuto-<pid>` reuses the
+   authenticated user-only pipe/Proton relay; session nonce plus explicit `input`/`eval` enables
+   protect runner key injection and GML execution. A frame-driven controller provides bounded
+   keys/waits/draw-text capture/eval. Native fake-backend coverage is required; live VM/YYC
+   verification remains a release-build gate.
