@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # dr_game.sh - run DELTARUNE under Proton without the Steam client, for in-game tests.
 #
-#   scripts/dr_game.sh start          launch DELTARUNE.exe (background, output in $DR_OUT)
+#   scripts/dr_game.sh start [args]   launch DELTARUNE.exe (background, output in $DR_OUT); args go
+#                                     to the game, e.g. `-game chapter5_windows/data.win` starts
+#                                     a chapter directly
 #   scripts/dr_game.sh key <keys...>  send xdotool keys to the game window (e.g. Return, Down, z)
 #   scripts/dr_game.sh shot <file>    screenshot the game window (ImageMagick `import`)
 #   scripts/dr_game.sh pids           list the running DELTARUNE.exe processes
@@ -44,11 +46,12 @@ proton() {
 }
 pids() { pgrep -f 'DELTARUNE\.exe' | while read -r p; do
     [[ $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null) == *DELTARUNE.exe* ]] &&
-        ! grep -qE '^(kate|dolphin|grep)' /proc/$p/comm && echo "$p"; done; }
+        ! grep -qE '^(kate|dolphin|grep|bash|sh|zsh|fish)$' /proc/$p/comm && echo "$p"; done; }
 window() { xdotool search --name '^DELTARUNE' 2>/dev/null | tail -1; }
 
 case ${1:-} in
 start)
+    shift
     [[ -n $(pids) ]] && { echo "DELTARUNE is already running: $(pids | xargs)" >&2; exit 1; }
     P=$(proton); [[ -x $P ]] || { echo "proton not found; set DR_PROTON" >&2; exit 1; }
     cd "$GAME" || exit 1
@@ -57,7 +60,7 @@ start)
         flock -n 9 || { echo "lock $DR_LOCK is held by another test run" >&2; exit 1; }
         STEAM_COMPAT_DATA_PATH=$PFX STEAM_COMPAT_CLIENT_INSTALL_PATH=$HOME/.local/share/Steam \
         SteamAppId=$APPID SteamGameId=$APPID WINEDLLOVERRIDES="version=n,b" \
-            "$P" run "$GAME/DELTARUNE.exe" > "$DR_OUT" 2>&1
+            "$P" run "$GAME/DELTARUNE.exe" "$@" > "$DR_OUT" 2>&1
         # The launcher exits on a chapter change; keep the lock while any chapter process runs.
         while [[ -n $(pids) ]]; do sleep 1; done
     ) 9> "$DR_LOCK" &
@@ -83,5 +86,5 @@ stop)
     WINEPREFIX=$PFX/pfx "$(dirname "$(proton)")/files/bin/wineserver" -k 2>/dev/null || true
     echo stopped
     ;;
-*) sed -n '2,19p' "$0"; exit 2 ;;
+*) sed -n '2,21p' "$0"; exit 2 ;;
 esac

@@ -166,6 +166,16 @@ static void Malformed()
 	refuse({ 0xC0060000, 7, 0x9D020000 }, "unknown string index");
 	refuse({ 0xC0020000, 5, 0x9D020000 }, "child inside an operand", { { { "gml_Script_x", 4, 0, 0, false }, gmlo::kScriptIdBase + 1 } });
 	refuse({ 0x9D020000 }, "child past the end", { { { "gml_Script_x", 8, 0, 0, false }, gmlo::kScriptIdBase + 1 } });
+	// an extension function (500000 + EXTN function ID) is called by name, like a built-in
+	static_assert(gmlo::IsScriptFunctionId(gmlo::kScriptIdBase) && !gmlo::IsScriptFunctionId(gmlo::kExtensionIdBase + 3) &&
+		!gmlo::IsScriptFunctionId(gmlo::kScriptIdBase - 1));
+	{
+		rt.fnName[gmlo::kExtensionIdBase + 3] = "ext_fixture_sync";
+		std::vector<uint32_t> ext = { 0xD9020000, (uint32_t)(gmlo::kExtensionIdBase + 3), 0x9D020000 };
+		gmlo::UnlinkInput ei{ "gml_GlobalScript_ext_fixture", 0, 0, ext.data(), ext.size(), {} };
+		CHECK(gmlo::Unlink(ei, rt, out, err), "%s", err.c_str());
+		CHECK(out.relocs.size() == 1 && out.relocs[0].kind == "func" && out.relocs[0].name == "ext_fixture_sync", "extension call");
+	}
 	// a literal integer that is not followed by conv.i.v stays an integer, even in script range
 	rt.FnId("gml_Script_scr_lookalike");
 	const int32_t lookalike = rt.script["gml_Script_scr_lookalike"];

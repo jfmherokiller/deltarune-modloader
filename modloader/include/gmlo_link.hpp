@@ -642,7 +642,7 @@ namespace gmlo
 			{
 				std::vector<uint32_t> calls;   // word index of each script call
 				for (auto& r : relocs)
-					if (r.kind == "func" && (uint8_t)(code[r.offset / 4] >> 24) == kOpCall && funcIds[r.name] >= kScriptIdBase && !vmScripts.count(funcIds[r.name]))
+					if (r.kind == "func" && (uint8_t)(code[r.offset / 4] >> 24) == kOpCall && IsScriptFunctionId(funcIds[r.name]) && !vmScripts.count(funcIds[r.name]))
 						calls.push_back(r.offset / 4);
 				if (!calls.empty())
 				{

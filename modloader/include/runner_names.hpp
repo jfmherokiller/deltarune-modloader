@@ -2,21 +2,30 @@
 // (gmlo_unlink.hpp, ROADMAP 68). Game thread only; read-only (nothing is allocated in the runner).
 //
 //   variable  id < 100000: the built-in variable table (YYTK GetBuiltinVariableInformation).
-//             id >= 100000: the runner's user variable name table, char*[slot] with an int32 count
-//             right before the pointer (DELTARUNE 2023.6: g_UserVarNames / g_UserVarNameCount,
-//             read by Variable_GetName; RE/10 "Variable names"). Found by value: the qword in the
-//             exe's data sections whose array holds, at each known slot, that variable's name. The
-//             known (name, slot) pairs are user variables listed in the VARI chunk of the runner's
-//             loaded data.win image (RunnerStrings finds the image), whose ids YYTK GetVariableSlot
-//             returns without allocating (the runner registered every VARI name at load).
+//             id >= 100000: 100000 + user slot. First every user variable listed in the VARI chunk
+//             of the runner's loaded data.win image (RunnerStrings finds the image), mapped to the
+//             slot YYTK GetVariableSlot returns without allocating (the runner registered every VARI
+//             name at load); this needs no runner table layout. Names only added at run time fall
+//             back to the runner's user variable name table, char*[slot] with an int32 count right
+//             before the pointer (DELTARUNE 2023.6: g_UserVarNames / g_UserVarNameCount, read by
+//             Variable_GetName; RE/10 "Variable names"), found by value from a dozen VARI pairs.
+//             DELTARUNE's runner was seen not to use that layout (the alternate table, RE/10), so
+//             the VARI map is what normally answers.
 //   function  id < 100000: the runner's built-in function table (the_functions: RFunction[] of 24
 //             bytes {char*, routine, argc, usage} or 80 bytes {char[64], routine, ...}), found by
 //             value from routines whose index and address YYTK reports; every answer is checked
-//             back with GetNamedRoutineIndex. id >= 100000: the script table (GetScriptData,
-//             CScript::m_Name).
+//             back with GetNamedRoutineIndex. 100000 <= id < 500000: the script table
+//             (GetScriptData, CScript::m_Name). id >= 500000: extension functions (500000 + the
+//             EXTN function ID; RE/04). The runner keeps their names with the extension, so the
+//             candidates are the FUNC chunk names of the loaded data.win image (every function the
+//             game's code calls), each mapped through Code_Function_Find (GetNamedRoutineIndex),
+//             which knows extensions; only names that resolve to an extension id are kept.
 //   string    the runner's string table (RunnerStrings::Text).
 // A layout that does not verify is reported, never guessed.
 #pragma once
+#include <cstdint>
+#include <unordered_map>
+
 #include "gmlo_link.hpp"
 #include "gmlo_unlink.hpp"
 
@@ -38,7 +47,19 @@ namespace gmlo
 					return Fail("no built-in variable " + std::to_string(id));
 				return CString(*(const char* const*)routine, name);
 			}
-			if (!DiscoverVariables()) return false;
+			// Every name in the game's VARI chunk, with the slot the runner gave it; then the
+			// runner's own name table for names added at run time (if its layout is known).
+			if (!m_VariTried)
+			{
+				m_VariTried = true;
+				std::vector<std::pair<std::string, int32_t>> all;
+				if (KnownUserVariables(all, SIZE_MAX)) for (auto& [n, slot] : all) m_VariNames.emplace(slot, n);
+				else m_VariError = error;
+			}
+			if (const auto it = m_VariNames.find(id - kScriptIdBase); it != m_VariNames.end()) { name = it->second; return true; }
+			if (!DiscoverVariables())
+				return Fail("variable id " + std::to_string(id) + " is not a VARI name of the loaded data.win" +
+					(m_VariError.empty() ? "" : " (" + m_VariError + ")") + ", and " + error);
 			const int32_t slot = id - kScriptIdBase;
 			if (slot >= *m_VarCount) return Fail("variable id " + std::to_string(id) + " beyond the name table (" + std::to_string(*m_VarCount) + ")");
 			const char* const* names = *m_VarNames;
@@ -49,6 +70,7 @@ namespace gmlo
 		bool Function(int32_t id, std::string& name) override
 		{
 			if (id < 0) return Fail("negative function id");
+			if (id >= kExtensionIdBase) return ExtensionFunction(id, name);
 			if (id >= kScriptIdBase)
 			{
 				CScript* s = nullptr;
@@ -79,7 +101,7 @@ namespace gmlo
 			if (m_VarTried) return Fail(m_VarError);
 			m_VarTried = true;
 			std::vector<std::pair<std::string, int32_t>> known;
-			if (!KnownUserVariables(known)) { m_VarError = "variable names: " + error; return false; }
+			if (!KnownUserVariables(known, 12)) { m_VarError = "variable names: " + error; return false; }
 			int32_t maxSlot = 0;
 			for (auto& k : known) maxSlot = (std::max)(maxSlot, k.second);
 			for (auto& [b, e] : ExeDataSections())
@@ -147,8 +169,11 @@ namespace gmlo
 		ReadableCache Readable;
 		const char* const** m_VarNames = nullptr;
 		const int32_t* m_VarCount = nullptr;
-		bool m_VarTried = false, m_FnTried = false;
-		std::string m_VarError, m_FnError;
+		bool m_VarTried = false, m_FnTried = false, m_ExtTried = false, m_VariTried = false;
+		std::unordered_map<int32_t, std::string> m_VariNames;   // user variable slot -> VARI name
+		std::string m_VariError;
+		std::string m_VarError, m_FnError, m_ExtError;
+		std::unordered_map<int32_t, std::string> m_ExtNames;   // extension function id -> name
 		const uint8_t* const* m_FnTable = nullptr;
 		size_t m_FnStride = 0;
 
@@ -164,37 +189,84 @@ namespace gmlo
 			return true;
 		}
 
-		// Up to 12 user variables from the VARI chunk of the loaded data.win image (bytecode 15+:
-		// 12-byte header, then 20-byte entries {name chars offset, instance type, var id, occurrences,
-		// first address}), each with the id the runner gave it.
-		bool KnownUserVariables(std::vector<std::pair<std::string, int32_t>>& out)
+		// The body and length of a chunk of the loaded data.win image (FORM: 8-byte header, then
+		// {4-char name, uint32 length, body} chunks).
+		bool FindChunk(const char* tag, const uint8_t*& body, uint32_t& length)
 		{
 			if (!m_Strings.Discover()) return Fail(m_Strings.error);
 			const uint8_t* form = (const uint8_t*)m_Strings.Image();
 			const uint32_t size = *(const uint32_t*)(form + 4);
-			const uint8_t* vari = nullptr;
-			uint32_t variLen = 0;
 			for (uint32_t o = 8; o + 8 <= size + 8;)
 			{
 				const uint32_t len = *(const uint32_t*)(form + o + 4);
-				if (memcmp(form + o, "VARI", 4) == 0) { vari = form + o + 8; variLen = len; break; }
+				if (memcmp(form + o, tag, 4) == 0) { body = form + o + 8; length = len; return true; }
 				o += 8 + len;
 			}
-			if (!vari || variLen < 12 + 20) return Fail("no VARI chunk in the data.win image");
+			return Fail(std::string("no ") + tag + " chunk in the data.win image");
+		}
+
+		// A chunk-relative string reference (offset of the characters, uint32 length before them).
+		bool ImageString(uint32_t at, size_t maxLen, std::string& out)
+		{
+			const uint8_t* form = (const uint8_t*)m_Strings.Image();
+			const uint32_t size = *(const uint32_t*)(form + 4);
+			if (at < 4 || at >= size + 8) return false;
+			const uint32_t len = *(const uint32_t*)(form + at - 4);
+			if (len == 0 || len > maxLen || at + len > size + 8) return false;
+			out.assign((const char*)form + at, len);
+			return true;
+		}
+
+		bool ExtensionFunction(int32_t id, std::string& name)
+		{
+			if (!m_ExtTried)
+			{
+				m_ExtTried = true;
+				const uint8_t* func = nullptr;
+				uint32_t funcLen = 0;
+				if (!FindChunk("FUNC", func, funcLen) || funcLen < 4) m_ExtError = "extension names: " + error;
+				else
+				{
+					// Bytecode 15+: uint32 count, then 12-byte entries {name chars offset,
+					// occurrences, first address}.
+					const uint32_t count = *(const uint32_t*)func;
+					for (uint32_t i = 0; i < count && 4 + (i + 1) * 12ull <= funcLen; i++)
+					{
+						std::string candidate;
+						if (!ImageString(*(const uint32_t*)(func + 4 + i * 12), 256, candidate) ||
+							candidate.rfind("gml_", 0) == 0) continue;   // scripts and code entries
+						int index = -1;
+						if (AurieSuccess(m_Yytk->GetNamedRoutineIndex(candidate.c_str(), &index)) && index >= kExtensionIdBase)
+							m_ExtNames.emplace(index, std::move(candidate));
+					}
+				}
+			}
+			const auto it = m_ExtNames.find(id);
+			if (it != m_ExtNames.end()) { name = it->second; return true; }
+			return Fail(m_ExtError.empty() ? "no extension function " + std::to_string(id) + " among the game's function names" : m_ExtError);
+		}
+
+		// Up to `limit` user variables from the VARI chunk of the loaded data.win image (bytecode 15+:
+		// 12-byte header, then 20-byte entries {name chars offset, instance type, var id, occurrences,
+		// first address}), each with the slot the runner gave it (GetVariableSlot finds, without
+		// allocating, every name the runner registered at load).
+		bool KnownUserVariables(std::vector<std::pair<std::string, int32_t>>& out, size_t limit)
+		{
+			const uint8_t* vari = nullptr;
+			uint32_t variLen = 0;
+			if (!FindChunk("VARI", vari, variLen)) return false;
+			if (variLen < 12 + 20) return Fail("no VARI chunk in the data.win image");
 			RValue global;
 			{
 				CInstance* g = nullptr;
 				m_Yytk->GetGlobalInstance(&g);
 				global = RValue(g);
 			}
-			for (uint32_t o = 12; o + 20 <= variLen && out.size() < 12; o += 20)
+			for (uint32_t o = 12; o + 20 <= variLen && out.size() < limit; o += 20)
 			{
-				const uint32_t nameAt = *(const uint32_t*)(vari + o);
 				const int32_t inst = *(const int32_t*)(vari + o + 4);
-				if (inst == -6 || nameAt < 4 || nameAt >= size + 8) continue;   // built-ins are not in the user table
-				const uint32_t len = *(const uint32_t*)(form + nameAt - 4);
-				if (len == 0 || len > 128 || nameAt + len > size + 8) continue;
-				std::string name((const char*)form + nameAt, len);
+				std::string name;
+				if (inst == -6 || !ImageString(*(const uint32_t*)(vari + o), 128, name)) continue;   // built-ins are not in the user table
 				size_t builtin = 0;
 				if (AurieSuccess(m_Yytk->GetBuiltinVariableIndex(name, builtin))) continue;
 				int32_t id = -1;

@@ -469,12 +469,12 @@ namespace gmlrt
 				case LookupBuiltinFunction:
 				{
 					int id = -1;
-					return AurieSuccess(m_Yytk->GetNamedRoutineIndex(name, &id)) && id >= 0 && id < gmlo::kScriptIdBase ? 1 : 0;
+					return AurieSuccess(m_Yytk->GetNamedRoutineIndex(name, &id)) && id >= 0 && !gmlo::IsScriptFunctionId(id) ? 1 : 0;   // built-in or extension
 				}
 				case LookupScript:
 				{
 					int id = -1;
-					if (!AurieSuccess(m_Yytk->GetNamedRoutineIndex(name, &id)) || id < gmlo::kScriptIdBase) return 0;
+					if (!AurieSuccess(m_Yytk->GetNamedRoutineIndex(name, &id)) || !gmlo::IsScriptFunctionId(id)) return 0;
 					out[0] = id - gmlo::kScriptIdBase;
 					return 1;
 				}
@@ -874,7 +874,7 @@ namespace gmlrt
 						int id = -1;
 						CScript* s = nullptr;
 						const uint8_t* cc = nullptr;
-						if (!AurieSuccess(m_Yytk->GetNamedRoutineIndex(target.c_str(), &id)) || id < gmlo::kScriptIdBase ||
+						if (!AurieSuccess(m_Yytk->GetNamedRoutineIndex(target.c_str(), &id)) || !gmlo::IsScriptFunctionId(id) ||
 							!AurieSuccess(m_Yytk->GetScriptData(id - gmlo::kScriptIdBase, s)) || !s)
 						{ text = "no script named " + target; return false; }
 						if (!Field((const uint8_t*)s, 0x08, cc) || !cc) { text = target + " has no code entry (CCode)"; return false; }

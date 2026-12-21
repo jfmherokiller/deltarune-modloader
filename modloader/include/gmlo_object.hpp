@@ -171,7 +171,11 @@ namespace gmlo
 	constexpr uint32_t kConvIV = 0x07520000;    // conv.i.v
 	constexpr uint32_t kConvSV = 0x07560000;    // conv.s.v
 	constexpr uint32_t kRetV = 0x9C050000;      // ret.v
-	constexpr int kScriptIdBase = 100000;
+	constexpr int kScriptIdBase = 100000;      // function ids: 100000 + script index
+	constexpr int kExtensionIdBase = 500000;   // function ids: 500000 + EXTN function ID (RE/04)
+	// Built-in routines (< 100000) and extension functions (>= 500000) are both called by name with
+	// no script behind them; only the ids in between index the script table.
+	constexpr bool IsScriptFunctionId(int id) { return id >= kScriptIdBase && id < kExtensionIdBase; }
 
 	// Operand size per data type, the runner's own table (VMBuffer::Prepare).
 	inline uint32_t InstrWords(uint32_t w)
