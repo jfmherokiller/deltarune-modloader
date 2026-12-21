@@ -747,8 +747,11 @@ Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df76
     first game-thread callback: creating the detours in `ModuleInitialize` deadlocked on YYC.
     Decide whether to grow the pool, count on demand for the visible or
     filtered rows, or mark the list as capped in the panel. No card yet.
-68. **[feature] L: decompile live VM code (t_2d58092d).** Implemented; **live check on DELTARUNE
-    pending** (the card did not release a game run). Runner Studio's Scripts tab can **Decompile
+68. ~~**[feature] L: decompile live VM code (t_2d58092d).**~~ **Done (2026-12-21).** Live on
+    DELTARUNE Chapter 5: the owner decompiled scripts in Runner Studio; the first run's failures
+    (extension function ids >= 500000, user variable names) were fixed in `1242dc5`, after which the
+    eight failing entries decompiled; Save to mod (`416de11`) was checked with the real game and UI
+    (`gml_GlobalScript_scr_debug` written to `<mod>/chapter5_windows/code/`). Runner Studio's Scripts tab can **Decompile
     live code** of a script or a typed code entry name (`gml_Object_*`). The game copies that
     entry's current CCode/VMBuffer bytecode on the game thread, after checking every pointer, the
     code kind, the compiled-function field (must be null), the length and the readability of the
@@ -761,14 +764,15 @@ Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df76
     by another plugin is refused) and a read-only `decompile` op on `RunnerLive-<pid>` (same nonce,
     never remembered, VM only; YYC answers `unsupported`). The editor opens the result in a
     transient buffer labelled **Decompiled live VM code**: Apply live and Revert live use the
-    task 16 flow, Save writes only over a matching loose file of the open mod after confirmation,
+    task 16 flow, Save replaces a matching loose file of the open mod after confirmation or else
+    offers Save to mod (pick or create a mod folder; `<mod>/<data.win folder or all_chapters>/code/`),
     and code this editor applied offers the retained source instead. Synthetic tests: unlink
     round trip over the compiler fixtures plus malformed buffers (`unlink_test.cpp`, CI),
     decompile → recompile equivalence (`compiler/tests/test_gml_decompile.py`), the protocol
-    (`live-code.cpp`, `runtime.test.cjs`) and the UI handoff (`ui.e2e.cjs`). Still to do: the
-    live run of acceptance item 6 (vanilla script, loose-GML replacement, live replacement, edit +
-    Apply + Revert) and the YYC unsupported message on Dwarf Eats Mountain. Follow-up: the VM
-    script debugger (t_921ec0fd) builds on this.
+    (`live-code.cpp`, `runtime.test.cjs`) and the UI handoff (`ui.e2e.cjs`). Not run live: edit +
+    Apply + Revert of a decompiled buffer in the game and the YYC unsupported message on Dwarf Eats
+    Mountain (both covered by the synthetic UI test). Follow-up: the VM script debugger
+    (t_921ec0fd) builds on this.
 
 ## What goes upstream (proposed policy)
 
