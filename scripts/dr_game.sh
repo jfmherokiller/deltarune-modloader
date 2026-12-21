@@ -2,8 +2,9 @@
 # dr_game.sh - run DELTARUNE under Proton without the Steam client, for in-game tests.
 #
 #   scripts/dr_game.sh start [args]   launch DELTARUNE.exe (background, output in $DR_OUT); args go
-#                                     to the game, e.g. `-game chapter5_windows/data.win` starts
-#                                     a chapter directly
+#                                     to the game. Starting a chapter directly (`-game ...`) is not
+#                                     reliable (the game often exits within a minute): start the
+#                                     launcher and pick the chapter with `key z z`
 #   scripts/dr_game.sh key <keys...>  send xdotool keys to the game window (e.g. Return, Down, z)
 #   scripts/dr_game.sh shot <file>    screenshot the game window (ImageMagick `import`)
 #   scripts/dr_game.sh pids           list the running DELTARUNE.exe processes
