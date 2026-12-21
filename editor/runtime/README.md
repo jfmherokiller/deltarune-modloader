@@ -415,7 +415,16 @@ bytes/item). Eval source is at most 16 KiB, a reply at most 1 MiB, and eval stop
 that might have left the runner VM mid-unwind. All runner work, including requests and waits, runs
 once per `EVENT_FRAME`; pipe/relay workers only parse, queue and await copied responses.
 
-Synthetic coverage is `tests/automation.cpp`: grammar, nonce/enable, bounded key queue, wait
-outcomes, text double buffering/bounds and eval are faked without game code. Live acceptance is
-tracked separately: a release/MSVC DLL must be installed before exercising the launcher → Chapter 5
-`keys z z`, room wait, visible menu text and `global.chapter` evaluation.
+Synthetic coverage is `tests/automation-protocol.cpp`: grammar, nonce/enable, bounded key queue,
+wait outcomes, text double buffering/bounds and eval are faked without game code. Live on DELTARUNE
+(ROADMAP 69): headless `DR_HEADLESS=1 RUNNER_AUTOMATION=1 scripts/dr_game.sh start`, launcher
+`keys z:3` twice opens Chapter 5, then `wait`, `text` and `eval` all answered.
+
+Notes for clients:
+- Every field after `=` must be one percent-encoded token (spaces included: `=frames%20%3E%3D%2030`).
+  A line that does not parse is not answered: the pipe is closed with no reply.
+- The `keys` log's `pressedFrames`/`heldFrames` are sampled at `EVENT_FRAME`, after the frame's
+  steps. GameMaker has already cleared `keyboard_check_pressed` by then, so `pressedFrames` is
+  normally 0 even when the game handled the press. `heldFrames > 0` shows that the runner saw the
+  key down. Check the effect with `wait`/`text`.
+- A held key spans frames: use `key:N` (N >= 2) for menus that poll in Step.

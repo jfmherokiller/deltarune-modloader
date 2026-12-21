@@ -14,6 +14,7 @@
 # $DR_LOCK (flock) for as long as the game runs so other test runners can wait on it.
 #
 # Environment (defaults are found through Steam's libraryfolders.vdf):
+#   DR_HEADLESS   1 = run inside gamescope --backend headless (no window; use the automation channel)
 #   DR_GAME_DIR   game folder (…/steamapps/common/DELTARUNE)
 #   DR_PROTON     the `proton` script (default: newest under compatibilitytools.d)
 #   DR_OUT        Proton stdout/stderr log (default: $TMPDIR/dr_proton.out)
@@ -55,13 +56,17 @@ start)
     shift
     [[ -n $(pids) ]] && { echo "DELTARUNE is already running: $(pids | xargs)" >&2; exit 1; }
     P=$(proton); [[ -x $P ]] || { echo "proton not found; set DR_PROTON" >&2; exit 1; }
+    # DR_HEADLESS=1: no window at all (gamescope's headless backend). `key`/`shot` need a window;
+    # drive a headless game through the automation channel (RUNNER_AUTOMATION=1) instead.
+    HEADLESS=()
+    [[ ${DR_HEADLESS:-0} == 1 ]] && HEADLESS=(gamescope --backend headless -w 640 -h 480 --)
     cd "$GAME" || exit 1
     # flock is held by the backgrounded subshell until Proton returns (the game has exited).
     (
         flock -n 9 || { echo "lock $DR_LOCK is held by another test run" >&2; exit 1; }
         STEAM_COMPAT_DATA_PATH=$PFX STEAM_COMPAT_CLIENT_INSTALL_PATH=$HOME/.local/share/Steam \
         SteamAppId=$APPID SteamGameId=$APPID WINEDLLOVERRIDES="version=n,b" \
-            "$P" run "$GAME/DELTARUNE.exe" "$@" > "$DR_OUT" 2>&1
+            ${HEADLESS[@]+"${HEADLESS[@]}"} "$P" run "$GAME/DELTARUNE.exe" "$@" > "$DR_OUT" 2>&1
         # The launcher exits on a chapter change; keep the lock while any chapter process runs.
         while [[ -n $(pids) ]]; do sleep 1; done
     ) 9> "$DR_LOCK" &

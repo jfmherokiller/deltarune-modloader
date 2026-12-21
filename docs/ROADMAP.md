@@ -773,6 +773,20 @@ Cards (all parked; each waits for the ones before it): t_4fab24ea (56) -> t_df76
     Apply + Revert of a decompiled buffer in the game and the YYC unsupported message on Dwarf Eats
     Mountain (both covered by the synthetic UI test). Follow-up: the VM script debugger
     (t_921ec0fd) builds on this.
+69. ~~**[feature] M: game automation protocol (t_20e08a21).**~~ **Done (2026-12-21).** Opt-in
+    `RunnerAuto-<pid>` channel (`[editor] automation=1` or `RUNNER_AUTOMATION=1`), no new transport:
+    the same-user pipe on Windows, relay channel `auto` under Wine/Proton. A session nonce is needed
+    for every request, plus a per-session `enable input,eval`. Ops: `state`, `keys` (runner
+    `keyboard_key_press/release` at `EVENT_FRAME`), `wait` (room / instance / global / on-screen text
+    / frames, up to 120 s), `text` (double-buffered `draw_text*` capture) and `eval`
+    (`gmlrt::CompileAndRun`). Synthetic tests: `tests/automation-protocol.cpp`. Live, headless
+    (`DR_HEADLESS=1 RUNNER_AUTOMATION=1 scripts/dr_game.sh start`, release v0.1.64 MSVC DLL):
+    - launcher `text` lists the chapter rows;
+    - two `keys z:3` opened Chapter 5 (new process, dataDir `chapter5_windows`);
+    - `wait global.chapter == 5` was met in `PLACE_MENU`, and `eval global.chapter` returned 5;
+    - `text` returned the save-file menu (file name, time, `Flower Castle - Right Diner`, Copy/Erase);
+    - a 1500 ms wait timed out with the last value observed.
+    Client/CLI: t_2d94c50f. Test migration: t_3efe3d7f.
 
 ## What goes upstream (proposed policy)
 
@@ -798,14 +812,3 @@ How:
 | Aurie #23 fix | upstream PR if the maintainer picks an approach | design choice in Aurie |
 | ModHost, RunnerEditor, loader, interop headers, DELTARUNE parts | this repo | framework layer on top of YYToolkit, like BepInEx |
 | `yyc_vm_probe`, dumpers | this repo | research tools |
-
-## 69. **[feature, M] Game automation protocol (`t_20e08a21`)**
-
-Add the opt-in `RunnerAuto-<pid>` channel without adding a transport: same-user pipe ACL on
-Windows and the existing local token relay as `auto` under Wine/Proton. A fresh session nonce is
-required for every request; `input` and `eval` additionally require explicit per-session enable.
-Drive the runner at `EVENT_FRAME`: bounded `keyboard_key_press/release`, wait conditions, a
-bounded double-buffered `draw_text*` record, and `gmlrt::CompileAndRun` with game-thread result
-formatting. Cover grammar, nonce/enable, bounds, waits and text buffers against a fake backend.
-Live acceptance is the launcher → Chapter 5 input/wait/text/eval route using a release/MSVC DLL;
-record it once executed.
