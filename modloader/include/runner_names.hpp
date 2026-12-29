@@ -6,11 +6,11 @@
 //             of the runner's loaded data.win image (RunnerStrings finds the image), mapped to the
 //             slot YYTK GetVariableSlot returns without allocating (the runner registered every VARI
 //             name at load); this needs no runner table layout. Names only added at run time fall
-//             back to the runner's user variable name table, char*[slot] with an int32 count right
-//             before the pointer (DELTARUNE 2023.6: g_UserVarNames / g_UserVarNameCount, read by
-//             Variable_GetName; RE/10 "Variable names"), found by value from a dozen VARI pairs.
-//             DELTARUNE's runner was seen not to use that layout (the alternate table, RE/10), so
-//             the VARI map is what normally answers.
+//             back to the runner's user variable name table, char*[slot], found by value from VARI
+//             names spread over the slot range. An int32 count right before the pointer is used when
+//             present (g_UserVarNameCount, RE/10 "Variable names"); DELTARUNE's live table (the
+//             alternate table, RE/10) has none, and the table that also has names past the last
+//             VARI slot is preferred over load-time copies.
 //   function  id < 100000: the runner's built-in function table (the_functions: RFunction[] of 24
 //             bytes {char*, routine, argc, usage} or 80 bytes {char[64], routine, ...}), found by
 //             value from routines whose index and address YYTK reports; every answer is checked
@@ -61,9 +61,11 @@ namespace gmlo
 				return Fail("variable id " + std::to_string(id) + " is not a VARI name of the loaded data.win" +
 					(m_VariError.empty() ? "" : " (" + m_VariError + ")") + ", and " + error);
 			const int32_t slot = id - kScriptIdBase;
-			if (slot >= *m_VarCount) return Fail("variable id " + std::to_string(id) + " beyond the name table (" + std::to_string(*m_VarCount) + ")");
+			if (m_VarCount && slot >= *m_VarCount) return Fail("variable id " + std::to_string(id) + " beyond the name table (" + std::to_string(*m_VarCount) + ")");
 			const char* const* names = *m_VarNames;
 			if (!Readable(names + slot, 8)) return Fail("variable name table not readable");
+			// Without a count the table's end is unknown: only accept an entry that reads as a name
+			if (!m_VarCount && (!names[slot] || !PlausibleName(names[slot]))) return Fail("variable id " + std::to_string(id) + " has no name in the runner's table");
 			return CString(names[slot], name);
 		}
 
@@ -95,32 +97,65 @@ namespace gmlo
 			return Fail(m_Strings.error);
 		}
 
+		// The runner's char*[slot] user variable name table, found by value: a pointer in the exe's
+		// data whose entries match known VARI names at slots spread over the whole range. The count
+		// next to it is optional (DELTARUNE's live table has none); some runners also keep copies that
+		// only cover the names known at load, so the table with names past the last known slot wins.
 		bool DiscoverVariables()
 		{
 			if (m_VarNames) return true;
 			if (m_VarTried) return Fail(m_VarError);
 			m_VarTried = true;
 			std::vector<std::pair<std::string, int32_t>> known;
-			if (!KnownUserVariables(known, 12)) { m_VarError = "variable names: " + error; return false; }
+			if (!m_VariNames.empty())
+			{
+				std::vector<std::pair<int32_t, const std::string*>> bySlot;
+				for (auto& [slot, n] : m_VariNames) bySlot.push_back({ slot, &n });
+				std::sort(bySlot.begin(), bySlot.end());
+				for (size_t i = 0; i < 16; i++)
+				{
+					auto& [slot, n] = bySlot[i * (bySlot.size() - 1) / 15];
+					if (known.empty() || known.back().second != slot) known.push_back({ *n, slot });
+				}
+			}
+			else if (!KnownUserVariables(known, 12)) { m_VarError = "variable names: " + error; return false; }
 			int32_t maxSlot = 0;
 			for (auto& k : known) maxSlot = (std::max)(maxSlot, k.second);
+			int best = -1;
 			for (auto& [b, e] : ExeDataSections())
-				for (auto* p = b + 1; p < e && !m_VarNames; p++)
+				for (auto* p = b; p < e; p++)
 				{
 					const char* const* names = (const char* const*)*p;
 					if (!Readable(names, (maxSlot + 1) * 8ull)) continue;
-					const int32_t count = *(const int32_t*)((const uint8_t*)p - 4);
-					if (count <= maxSlot || count > 10000000) continue;
 					bool ok = true;
 					for (size_t i = 0; ok && i < known.size(); i++)
 					{
 						const char* s = names[known[i].second];
 						ok = s && Readable(s, known[i].first.size() + 1) && strcmp(s, known[i].first.c_str()) == 0;
 					}
-					if (ok) { m_VarNames = (const char* const**)p; m_VarCount = (const int32_t*)((const uint8_t*)p - 4); }
+					if (!ok) continue;
+					int beyond = 0;
+					for (int32_t slot = maxSlot + 1; slot <= maxSlot + 32 && Readable(names + slot, 8); slot++)
+						beyond += PlausibleName(names[slot]);
+					if (beyond > best)
+					{
+						best = beyond;
+						m_VarNames = (const char* const**)p;
+						const int32_t count = p > b ? *(const int32_t*)((const uint8_t*)p - 4) : 0;
+						m_VarCount = count > maxSlot && count <= 10000000 ? (const int32_t*)((const uint8_t*)p - 4) : nullptr;
+					}
 				}
 			if (!m_VarNames) { m_VarError = "the runner's variable name table was not found (an unknown layout)"; return Fail(m_VarError); }
 			return true;
+		}
+
+		// A name entry of the variable name table: readable printable text. Struct member names
+		// added at run time may be any text, not only identifiers.
+		bool PlausibleName(const char* s)
+		{
+			size_t n = 0;
+			while (n < 256 && Readable(s + n, 1) && s[n]) { if ((unsigned char)s[n] < 0x20) return false; n++; }
+			return n > 0 && n < 256 && Readable(s + n, 1);
 		}
 
 		bool DiscoverFunctions()

@@ -646,7 +646,7 @@ fixup"); here is where the runner keeps the reverse mapping.
 | Operand | Id | Reverse table (DELTARUNE 2023.6) | How `runner_names.hpp` finds it |
 |---|---|---|---|
 | variable (`pop`, `push.v`, `pushloc`, `pushglb`, `pushbltn`; low 27 bits) | `< 100000`: built-in variable index | built-in variable table (`Variable_GetBuiltinName`) | YYTK `GetBuiltinVariableInformation` (name at +0) |
-| | `>= 100000`: `100000 + slot`, one table for self/global/local | `g_UserVarNames` `char*[]` at `0x1408C9EE0`, count `g_UserVarNameCount` (`int32`) right before it at `0x1408C9EDC` | every VARI name of the loaded data.win image, mapped to the slot YYTK `GetVariableSlot` reports (no runner table needed). Fallback for names added at run time: by value, the qword in the exe's data sections whose array holds, at each slot of a dozen VARI names, that name; count at pointer − 4. Live on DELTARUNE (2026-12-21) the fallback found no such array, consistent with the alternate table below being in use |
+| | `>= 100000`: `100000 + slot`, one table for self/global/local | `g_UserVarNames` `char*[]` at `0x1408C9EE0`, count `g_UserVarNameCount` (`int32`) right before it at `0x1408C9EDC` | every VARI name of the loaded data.win image, mapped to the slot YYTK `GetVariableSlot` reports (no runner table needed). Fallback for names added at run time: by value, the qword in the exe's data sections whose array holds, at 16 VARI slots spread over the whole range, that name. The count at pointer − 4 is used when it is plausible and is optional otherwise; without it only an entry that reads as printable text is accepted. When several arrays match (load-time copies, seen on a 2024.14 YYC runner), the one with names past the last VARI slot wins. Live on DELTARUNE (2026-12-29) it resolves a name first created by live-applied code in the launcher and Chapter 5; the version that required the count failed on the same test. An external read of the same process found the live array behind `g_UserVarNamesAlt` (`0x1405FCD08`), which has no count before it |
 | function (`call.i`; `push.i` before `conv.i.v`/`pop.v.i`) | `< 100000`: built-in routine index | `the_functions`: `RFunction[]` of 24 bytes `{char*, routine, argc, usage}` (80-byte `{char[64], ...}` on older runners) | by value from routines whose index and address YYTK reports; every answer checked back with `GetNamedRoutineIndex` |
 | | `>= 100000`: `100000 + script index` | the script table (above): `CScript+0x28 m_Name` | YYTK `GetScriptData` |
 | | `>= 500000`: `500000 + EXTN function ID` (extension functions; DELTARUNE Ch5 `shader_replace_simple_*`) | the extension's function list (data.win `EXTN`) | the FUNC chunk names of the loaded image (every function the code calls) that `GetNamedRoutineIndex` (`Code_Function_Find`, which knows extensions) maps to an id `>= 500000` |
@@ -657,9 +657,9 @@ fixup"); here is where the runner keeps the reverse mapping.
 `g_UseAltVarNameTable` (`0x1406A9CF5`) is set it uses `g_UserVarNamesAlt` (`0x1405FCD08`, bounds at
 `0x1405FCCF8`/`0x1405FCCFC`, fallback search through `0x1408C9EE8`) instead; an unknown index gives
 `"<unknown variable>"`. The name → id direction is `0x1401BF870` (`Variable_GetBuiltinId`, then a
-linear search of `g_UserVarNames`, `+ 100000`). The var-hash slot's +8 field is this index. Which
-table DELTARUNE uses at run time is not confirmed; the by-value search finds whichever array
-holds the names, and fails cleanly if neither layout matches.
+linear search of `g_UserVarNames`, `+ 100000`). The var-hash slot's +8 field is this index. DELTARUNE
+uses the alternate table at run time (CONFIRMED 2026-12-29 by an external read: the array whose
+entries match the VARI names is the one behind `0x1405FCD08`).
 
 What cannot come back: the instance type of a self/other/object access (the instruction only
 says self, so the object is recovered from the stack), the names of locals the compiler did not
