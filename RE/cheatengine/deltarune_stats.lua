@@ -13,8 +13,7 @@
    dr_stop()                 remove rows, stop timers, disable the damage guard
    dr_nodamage(true/false)   hold global.inv (invulnerability timer) -- or tick the
                              "[DR] No damage (global.inv guard)" row
-   dr_instances([kind],[limit])   list live GML instances + x/y (read-only;
-                             kind defaults to 1 = real CInstance, false = all kinds)
+   dr_instances([limit])     list live GML instances: object name, id, x/y (read-only)
 
  PRIMARY MODE = "by name" (no config needed):
    Reads the game's own variable-name table, so it finds each global by its real
@@ -29,27 +28,23 @@
  Inventory capacities: item/keyitem 13; weapon/armor 48 and pocketitem 72 from Ch2
  on (Ch1 is shorter). Slots outside the live array, or non-REAL, are skipped.
 
- LAYOUT (reverse-engineered, see ..\07_globals_and_variable_storage.md, ..\08_instances.md):
-   g_pGlobalObject = [DELTARUNE.exe+006A9DC0]
-   varHashMap      = [global+72]   ( +0 numSlots, +8 mask, +16 slots )
-   slot (16B)      = +0 RValue* value | +8 nameIndex | +12 (var_id+1, <=0 empty)
+ LAYOUT: nothing is hard-coded. gm_layout.lua (copy it into CE's autorun folder) finds
+ the runner's structures in the attached process - RTTI vtables, the global object
+ referenced from the exe's .data, the variable name table, the array layout, the live
+ instances - so game updates keep working. The structures themselves
+ (..\07_globals_and_variable_storage.md, ..\08_instances.md):
+   varHashMap      = [global+0x48]  (+0x08 on 2024 runners; +0 capacity, +16 slots)
+   slot (16B)      = +0 RValue* value | +8 var id (100000 + name slot) | +12 hash (0 = empty)
    RValue (16B)    = +0 double/ptr | +8 flags | +12 kind(&0xFFFFFF)  (0=REAL,2=ARRAY)
-   GMArray         = +0x90 elements (RValue*, stride16) | +0xA4 length
-   name table ptr  = [DELTARUNE.exe+008C9EE0]; name = [ [tbl]+8*(nameIndex-100000) ]
-   alt name table  = [DELTARUNE.exe+005FCD08]
-   g_pInstanceManager = [DELTARUNE.exe+006A9DC8]
-   instance hashmap   = [ [mgr+136] ]  (+136 is a POINTER to the header)
-                        +0 capacity u32 | +16 slots ptr
-                        slot 24B = +0 value | +8 key (= instance) | +16 hash (0 = empty)
-   YYObjectBase.kind  = [inst+0x7C] (1 = real CInstance) ; CInstance x/y = float @+232/+236
+   array           = elements (RValue*, stride16) | length: +0x90/+0xA4 on DELTARUNE
+   name            = [ [name table]+8*(var id-100000) ]
 
  LIMITS
    * Re-run dr_find() after changing chapters (each chapter is a new process).
    * "No damage" guards the normal global.inv check only. Some scripted hazards
      (e.g. Ch2 teacups) set inv=-1 right before damaging, and direct HP writes
      bypass it. It does not heal or revive downed party members.
-   * dr_instances() can't tell WHICH object an instance is (typeIndex is
-     debug-build-only in this retail runner).
+   * dr_instances() scans the game's memory for instances, so it takes a moment.
 =============================================================================--]]
 
 ----------------------------------------------------------------- FALLBACK CONFIG
@@ -93,25 +88,15 @@ local STATS = {
 }
 
 ----------------------------------------------------------------------- LAYOUT
-local MODULE       = "DELTARUNE.exe"
-local RVA_GLOBAL   = 0x6A9DC0
-local RVA_NAMES    = 0x8C9EE0   -- pointer to user-var name table
-local RVA_NAMES_A  = 0x5FCD08   -- alternate name table pointer
-local OFF_VARHASH  = 72
-local SLOT_STRIDE  = 16
-local ARR_ELEMS    = 0x90
-local ARR_LEN      = 0xA4
-local NAME_BIAS    = 100000
-local MAX_SLOTS    = (16 << 20) // SLOT_STRIDE
-
-local RVA_INSTANCE_MGR     = 0x6A9DC8
-local OFF_INSTANCE_HASHMAP = 136
-local INSTANCE_SLOT_STRIDE = 24
-local OFF_INSTANCE_KIND    = 0x7C
-local OFF_INSTANCE_X       = 232
-local OFF_INSTANCE_Y       = 236
-local KIND_CINSTANCE       = 1
-local MAX_INSTANCE_SLOTS   = (16 << 20) // INSTANCE_SLOT_STRIDE
+local MODULE = "DELTARUNE.exe"
+if not GMLayout then
+  local path = (getCheatEngineDir and getCheatEngineDir() or "") .. "autorun\\gm_layout.lua"
+  local ok, err = pcall(dofile, path)
+  if not ok then error("gm_layout.lua is missing: copy it into Cheat Engine's autorun folder (" .. tostring(err) .. ")") end
+end
+local ARR_ELEMS, ARR_LEN = 0x90, 0xA4   -- only used if no array could be decoded
+local NAME_BIAS = 100000
+DR = DR or {}
 
 ----------------------------------------------------------------------- HELPERS
 -- rq treats a NULL pointer as nil (in Lua 0 is truthy, so `if not p` wouldn't catch it).
@@ -124,23 +109,29 @@ local function moduleBase()
   if not b or b==0 then print("[!] DELTARUNE.exe not found - attach CE first"); return nil end
   return b
 end
-local function globalObj() local b=moduleBase(); if not b then return nil end return rq(b+RVA_GLOBAL) end
+-- The runner layout, found once per attach (re-run dr_find() after a chapter change).
+local function layout()
+  local b = moduleBase(); if not b then return nil end
+  if DR.layout and DR.layout.base == b and DR.layoutPid == getOpenedProcessID() then return DR.layout end
+  local ok, L = pcall(GMLayout.discover, b)
+  if not ok then print("[!] GameMaker runner structures not found: " .. tostring(L)); return nil end
+  DR.layout, DR.layoutPid = L, getOpenedProcessID()
+  return L
+end
+local function globalObj()
+  local L = DR.layout or layout(); if not L then return nil end
+  local g = GMLayout.globalObject(L); return g ~= 0 and g or nil
+end
 
 -- enumerate occupied slots of the global variable hashmap: fn(rvaluePtr, varId, nameIndex)
 local function eachGlobalVar(fn)
   local g = globalObj(); if not g then return end
-  local hm = rq(g+OFF_VARHASH); if not hm then return end
-  local n  = ri(hm) or 0
-  local slots = rq(hm+16)
-  if not slots or n<=0 or n>MAX_SLOTS then return end
-  for i=0,n-1 do
-    local slot = slots + i*SLOT_STRIDE
-    local key  = ri(slot+12)
-    if key and key>0 then
-      local rv = rq(slot+0)
-      if rv and rv~=0 then fn(rv, key-1, ri(slot+8) or 0) end
-    end
-  end
+  for _, slot in ipairs(GMLayout.variableSlots(g, DR.layout.varmapOffset)) do fn(slot[2], slot[1], slot[1]) end
+end
+local function arrayOffsets()
+  local a = DR.layout and DR.layout.arrayLayout
+  if a then return a[1], a[2] end
+  return ARR_ELEMS, ARR_LEN
 end
 
 local function kindOf(rv) local k=rv and ri(rv+12); return k and (k & 0xFFFFFF) or -1 end
@@ -164,11 +155,10 @@ local function readVarName(tblPtr, nameIndex)
   return nil
 end
 
--- Try primary then alternate name table; validate by requiring a known name.
+-- The name table gm_layout found; validate by requiring a known name.
 local function detectNameTable()
-  local b = moduleBase(); if not b then return false end
-  for _,rva in ipairs({ RVA_NAMES, RVA_NAMES_A }) do
-    local tbl = rq(b+rva)
+  if not (DR.layout or layout()) then return false end
+  for _,tbl in ipairs({ GMLayout.nameTable(DR.layout) }) do
     if tbl and tbl~=0 then
       local seen = {}
       eachGlobalVar(function(_,_,nameIndex)
@@ -200,7 +190,8 @@ end
 local function arrElemAddr(rv, i)
   if not rv or kindOf(rv) ~= 2 then return nil end
   local arr = rq(rv); if not arr then return nil end
-  local buf = rq(arr+ARR_ELEMS); local len = ri(arr+ARR_LEN)
+  local eo, lo = arrayOffsets()
+  local buf = rq(arr+eo); local len = ri(arr+lo)
   if not buf or not len or i<0 or i>=len then return nil end
   local elem = buf + 16*i
   if kindOf(elem) ~= 0 then return nil end
@@ -244,7 +235,8 @@ local function buildSpecs_byValue()
   local healthRvs = {}
   eachGlobalVar(function(rv)
     if kindOf(rv)==2 then
-      local arr=rq(rv); local buf=arr and rq(arr+ARR_ELEMS); local len=arr and ri(arr+ARR_LEN)
+      local eo, lo = arrayOffsets()
+      local arr=rq(rv); local buf=arr and rq(arr+eo); local len=arr and ri(arr+lo)
       if buf and len and len>=4 then
         local match=true
         for id=1,3 do if not approx(rd(buf+16*id), CFG.hp_party[id]) then match=false end end
@@ -276,7 +268,6 @@ end
 
 ----------------------------------------------------------------- DAMAGE GUARD
 -- Holds global.inv (the invulnerability timer scr_damage checks) at GUARD_FRAMES.
-DR = DR or {}
 
 local function guardTick()
   if globalObj() ~= DR.guardGlobal then
@@ -347,41 +338,17 @@ local function addGuardRecord(al)
 end
 
 ------------------------------------------------------------ LIVE INSTANCES
--- Read-only: every entry in g_pInstanceManager's pointer-keyed hashmap.
-function dr_instances(kind, limit)
-  if kind == nil then kind = KIND_CINSTANCE end
-  limit = limit or 200
-  local b = moduleBase(); if not b then return end
-  local mgr = rq(b+RVA_INSTANCE_MGR); if not mgr then print("[!] g_pInstanceManager null"); return end
-  local hm = rq(mgr+OFF_INSTANCE_HASHMAP); if not hm then print("[!] instance hashmap null"); return end
-  local cap = ri(hm); local slots = rq(hm+16)
-  if not slots or not cap or cap<=0 or cap>MAX_INSTANCE_SLOTS then
-    print("[!] bad instance hashmap (cap="..tostring(cap)..")"); return
+-- Read-only: every live CInstance, found by scanning for the CInstance vtable.
+function dr_instances(limit)
+  if type(limit) ~= "number" then limit = 200 end
+  local L = DR.layout or layout(); if not L then return end
+  local list = GMLayout.instances(L)
+  for i = 1, math.min(#list, limit) do
+    local it = list[i]
+    print(string.format("   %X  %-32s id=%d  x=%.1f y=%.1f", it[1], it[2], it[3], it[5] or 0, it[6] or 0))
   end
-  local shown, total = 0, 0
-  for i=0,cap-1 do
-    local slot = slots + i*INSTANCE_SLOT_STRIDE
-    local h = ri(slot+16)
-    local inst = rq(slot+8)
-    if h and h~=0 and inst then
-      local k = ri(inst+OFF_INSTANCE_KIND) or -1
-      if not kind or k==kind then
-        total = total + 1
-        if shown < limit then
-          shown = shown + 1
-          if k==KIND_CINSTANCE then
-            print(string.format("   %X  kind=%d  x=%.1f y=%.1f", inst, k,
-              readFloat(inst+OFF_INSTANCE_X) or 0, readFloat(inst+OFF_INSTANCE_Y) or 0))
-          else
-            print(string.format("   %X  kind=%d", inst, k))
-          end
-        end
-      end
-    end
-  end
-  print(string.format("[*] %d instance(s)%s%s", total, kind and (" (kind="..kind..")") or "",
-                      total>shown and (", showing "..shown) or ""))
-  return total
+  print(string.format("[*] %d instance(s)%s", #list, #list > limit and (", showing " .. limit) or ""))
+  return #list
 end
 
 ----------------------------------------------------------------------- DRIVER
@@ -396,6 +363,8 @@ end
 
 function dr_find()
   dr_stop()
+  DR.layout = nil
+  if not layout() then return end
   if not globalObj() then print("[!] global object null - load a save / be in-game, then retry") return end
   local mode, specs
   if detectNameTable() then

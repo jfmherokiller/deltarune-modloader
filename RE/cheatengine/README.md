@@ -21,8 +21,9 @@ address list*, *Register symbol*, *Browse memory here*, *Copy address*.
 
 * **Injected backend** (preferred): needs `RunnerEditor.dll` loaded by Aurie/YYToolkit; reads the
   read-only `\\.\pipe\RunnerCE-<pid>`. Works for any YYToolkit-supported game.
-* **External fallback**: no injection; walks DELTARUNE's runner memory (layout below). Globals
-  and raw instances (no object names).
+* **External fallback**: no injection; reads the runner's memory directly. Needs
+  `gm_layout.lua` in `autorun\` too: it finds the structures in any 64-bit GameMaker runner
+  (see *Finding the runner's structures* below). Globals, and instances with object names.
 * Console: `gm_backend()`, `gm_globals()`, `gm_instances()`, `gm_members(id)`, `gm_find('gold')`,
   `gm_profile()`.
 * **Game profiles** (*GameMaker → Add game cheat entries*): named entries resolved by
@@ -36,8 +37,9 @@ address list*, *Register symbol*, *Browse memory here*, *Copy address*.
 ## Quick start
 
 1. Launch DELTARUNE, open Cheat Engine, attach to `DELTARUNE.exe`.
-2. Open **Memory View → Tools → Lua Engine** (or Table → Lua Script). Paste
-   `deltarune_stats.lua` and execute it. It runs `dr_find()` once automatically.
+2. Copy `gm_layout.lua` into `<Cheat Engine>\autorun\` (it finds the runner's structures;
+   restart CE once). Open **Memory View → Tools → Lua Engine** (or Table → Lua Script).
+   Paste `deltarune_stats.lua` and execute it. It runs `dr_find()` once automatically.
 3. By-name mode needs **no config**. `CFG` near the top is only used by the value
    fallback if the variable-name table can't be read.
 4. `dr_find()` (re-)resolves everything and adds entries prefixed **`[DR]`** to your
@@ -171,7 +173,26 @@ python3 -B -m unittest discover -s cheatengine -p 'test_*.py' -v
 Run the trainer on the machine hosting the game. An SSHFS mount exposes files, not
 that machine's live process-memory interface; `/proc/<pid>/mem` access must run there.
 
-If you prefer to build pointers by hand, the structures are:
+### Finding the runner's structures (`gm_layout.py` / `gm_layout.lua`)
+
+Both trainers and the dissector's external backend find everything in the running
+process, so a game update (new exe layout) or another GameMaker game doesn't break them:
+
+| What | How it is found |
+|---|---|
+| `YYObjectBase` / `CInstance` vtables | MSVC RTTI: type descriptor `.?AVCInstance@@` → complete object locator → vtable |
+| global object | the `YYObjectBase` referenced from the exe's `.data` with the largest variable map; the map is at `+0x48` (2023 runners) or `+0x08` (2024) |
+| variable name table | the `char*[]` referenced from `.data` that names the most global variables. DELTARUNE's live one has no count next to it; 2024 runners keep load-time copies that name fewer run-time variables |
+| array layout | the (elements, length) offsets that decode the global arrays into real values: `+0x90`/`+0xA4` here, `+0x08`/`+0x24` on 2024 runners |
+| instances | a scan of writable memory for the `CInstance` vtable; object name via `CObjectGM*` at `+0x90` (`+0x88` on 2024) |
+
+`gm_layout.py` and PINCE's *Tools → Dissect GameMaker* (`libpince/gmcore.py`) use the same
+method. `test_ce_live.lua` runs the CE scripts against a live game on Linux with a minimal
+stand-in for the CE Lua API:
+`lua test_ce_live.lua <pid> DELTARUNE.exe gm_layout.lua deltarune_stats.lua -e 'dr_instances()'`.
+
+If you prefer to build pointers by hand, the structures are (DELTARUNE v0.0.253 addresses;
+`deltarune_stats_pince.py --once` prints the current ones on its `layout:` line):
 
 ```
 g_pGlobalObject = [DELTARUNE.exe+006A9DC0]
@@ -326,23 +347,19 @@ instances — their `x`/`y` position (also reverse-engineered this session,
 `CInstance+232`/`+236`).
 
 ```python
->>> dr.list_instances()                    # real CInstances only (kind=1), up to 200
-   0x1830000  kind=1  x=0.0 y=0.0
-   0x182e800  kind=1  x=128.0 y=32.0
+>>> dr.list_instances()                    # up to 200
+   0x1f97400  obj_debugProfiler                id=100003  x=40.0 y=240.0
+   0x1f92a00  obj_drcheat                      id=112584  x=0.0 y=0.0
    ...
-[*] 214 instance(s) (kind=1)
+[*] 11 instance(s)
 
->>> dr.list_instances(kind=None, limit=500)  # everything in the table, any kind
+>>> dr.list_instances(limit=500)
 ```
 
-**Coverage limit, by design, not a bug**: this does *not* tell you *which* GML
-object each instance is (e.g. "that's `obj_teacup_bullet`"), only that it exists and
-where it is. The natural field for that (`YYObjectBase.typeIndex`, `self+0x70`) is
-gated behind a debug-build flag that's off in this shipped build, so it isn't
-reliably populated here — confirmed a dead end, not just unexplored. A real
-"object name" lookup would need a different approach (e.g. reading each instance's
-own object-type field some other way, or correlating positions/behavior instead of
-trusting a name field) — flagged as open in `08_instances.md`, not attempted.
+Each row names the instance's object: `CInstance` holds a `CObjectGM*` (`+0x90` on
+2023 runners, `+0x88` on 2024; `gm_layout` picks the one that reads as an object name)
+whose first field is the object's name. Instances are found by scanning the game's
+writable memory for the `CInstance` vtable, so a call takes a second or two.
 
 Read-only — this only inspects memory, it doesn't write anything, so it's safe to
 call anytime `dr` is started.

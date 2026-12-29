@@ -95,6 +95,25 @@ RTTI-confirmed subclass, see `07_globals_and_variable_storage.md`). Live-verifie
 positions) and used directly in `cheatengine/deltarune_stats_pince.py`'s new
 `list_instances()` feature.
 
+## Object name of an instance — CONFIRMED 2026-12-29
+
+The debug-only type links above are not needed to tell which object an instance is.
+`CInstance` holds a `CObjectGM*`, and the object's name is that object's first field:
+
+```
+name = (char*) [[instance + 0x90]]       2023 runners (DELTARUNE v0.0.253)
+                [[instance + 0x88]]       2024.14 runners (YYC, Dwarf Eats Mountain)
+id, object_index = int32 at instance + 0xB4 / + 0xB8     (block at +0xB0 on DELTARUNE)
+x, y            = float at instance + 0xE8 / + 0xEC
+```
+
+Checked live: an external walk names `obj_drcheat`, `obj_time`, `obj_gamecontroller`,
+`obj_debugProfiler` (id 100003, x 40, y 240, matching the game's own `obj_debugProfiler.x/y`)
+and the runner's internal `__YYInternalObject__1738` objects. Instances are found by scanning
+writable memory for the `CInstance` vtable (from RTTI), not through `g_pInstanceManager`, so
+no fixed address is needed: `cheatengine/gm_layout.py` and `gm_layout.lua` calibrate the
+offsets by which of them reads as an object name.
+
 ## Open ends / needs further analysis
 - `sub_1401CE1E0` (the actual list link/unlink splice `Instance_UpdateObjectTypeLinks`
   calls) — not decompiled.

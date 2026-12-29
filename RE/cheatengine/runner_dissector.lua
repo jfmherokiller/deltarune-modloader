@@ -8,8 +8,9 @@
                  Works for any game YYToolkit loads into (VM or YYC). Read-only pipe:
                  it reports variable names/types and the address of each live RValue;
                  Cheat Engine does all editing/freezing itself.
-   * external  - no injection: walks DELTARUNE's runner memory directly (build-specific
-                 layout from RE/08_instances.md / deltarune_stats.lua). Globals + raw instances.
+   * external  - no injection: reads the runner's memory directly. Needs gm_layout.lua in
+                 autorun too; it finds the structures in any 64-bit GameMaker runner.
+                 Globals + instances (with object names).
 
   Lua API (console):  gm_backend()  gm_globals()  gm_instances()  gm_members(id)
                       gm_find('gold')  -> address of global.gold's RValue
@@ -164,94 +165,66 @@ function Injected.members(pid, inst)
   return items
 end
 
------------------------------------------------------------------- external backend (DELTARUNE layout)
--- No injection. Offsets match the DELTARUNE build documented in RE/; validated by name lookup.
-local L = {
-  module = 'DELTARUNE.exe', global = 0x6A9DC0, names = { 0x8C9EE0, 0x5FCD08 }, varhash = 72,
-  slot = 16, nameBias = 100000, instMgr = 0x6A9DC8, instMap = 136, instSlot = 24,
-  instKind = 0x7C, instX = 232, instY = 236, maxSlots = 1 << 20,
-}
-GM.layout = L
+------------------------------------------------------------------ external backend (no injection)
+-- Reads the runner's memory directly. gm_layout.lua (also in autorun) finds the structures from
+-- the runner itself, so this works on any 64-bit GameMaker runner and survives game updates.
 local function rq(a) if not a or a == 0 then return nil end local v = readQword(a); if not v or v == 0 then return nil end return v end
 local function ri(a) if not a or a == 0 then return nil end return readInteger(a) end
 
-local function eachVar(obj, fn) -- YYObjectBase var map: slots {RValue* @0, nameIndex @8, hash @12}
-  local hm = rq(obj + L.varhash); if not hm then return end
-  local n, slots = ri(hm) or 0, rq(hm + 16)
-  if not slots or n <= 0 or n > L.maxSlots then return end
-  for i = 0, n - 1 do
-    local s = slots + i * L.slot
-    local h = ri(s + 12)
-    if h and h > 0 then
-      local rv = rq(s)
-      if rv then fn(rv, ri(s + 8) or 0) end
-    end
-  end
+local External = { name = 'external (memory read, gm_layout)' }
+local function processModule()
+  local ok, name = pcall(function() return process end)
+  if ok and type(name) == 'string' and name ~= '' then return name end
 end
-local function varName(tbl, idx)
-  if not tbl or idx < L.nameBias then return nil end
-  local p = rq(tbl + 8 * (idx - L.nameBias)); if not p then return nil end
-  local s = readString(p, 63, false)
-  if s and #s > 0 and s:match('^[%w_@]+$') then return s end
+function External.layout()
+  if not GMLayout then return nil, 'gm_layout.lua is not loaded (copy it into the autorun folder)' end
+  local exe = processModule()
+  local base = exe and getAddressSafe(exe)
+  if not base or base == 0 then return nil, 'runner module not found' end
+  if GM.layout and GM.layout.base == base and GM.layoutPid == GM.pid() then return GM.layout end
+  local ok, L = pcall(GMLayout.discover, base)
+  if not ok then return nil, tostring(L) end
+  GM.layout, GM.layoutPid = L, GM.pid()
+  return L
 end
-local External = { name = 'external (DELTARUNE memory layout)' }
-function External.nameTable()
-  local b = getAddressSafe(L.module); if not b or b == 0 then return nil end
-  local g = rq(b + L.global); if not g then return nil end
-  for _, rva in ipairs(L.names) do
-    local tbl = rq(b + rva)
-    if tbl then
-      local seen = {}
-      eachVar(g, function(_, idx) local n = varName(tbl, idx); if n then seen[n] = true end end)
-      if seen.gold or seen.hp or seen.maxhp then return tbl, b, g end
-    end
-  end
-end
-function External.available() return External.nameTable() ~= nil end
-local function members(obj, tbl)
+function External.available() return External.layout() ~= nil end
+local function members(L, obj)
   local out, seen = {}, {}
-  eachVar(obj, function(rv, idx)
-    local name = varName(tbl, idx) or ('var#' .. idx)
+  for _, slot in ipairs(GMLayout.variableSlots(obj, L.varmapOffset)) do
+    local idx, rv = slot[1], slot[2]
+    local name = GMLayout.nameOf(L, idx) or ('var#' .. idx)
     if not seen[name] then
       seen[name] = true
       local kind = (ri(rv + 12) or -1) & 0xFFFFFF
       local v
-      if kind == 0 or kind == 13 then v = tostring(readDouble(rv))
+      if kind == 0xFFFFFF then v = nil
+      elseif kind == 0 or kind == 13 then v = tostring(readDouble(rv))
       elseif kind == 7 then v = tostring(readInteger(rv, true))
       elseif kind == 10 then v = tostring(readQword(rv))
       elseif kind == 1 then local rs = rq(rv); v = rs and readString(rq(rs) or 0, 200, false) or '?'
       else v = '[' .. (KIND[kind] or 'unknown') .. ']' end
-      out[#out + 1] = { name = name, type = KIND[kind] or 'unknown', value = v, kind = kind, address = rv }
+      if v then out[#out + 1] = { name = name, type = KIND[kind] or 'unknown', value = v, kind = kind, address = rv } end
     end
-  end)
+  end
   table.sort(out, function(a, b) return a.name < b.name end)
   return out
 end
 function External.globals()
-  local tbl, _, g = External.nameTable()
-  if not tbl then return nil, 'external layout does not match this process' end
-  return members(g, tbl)
+  local L, err = External.layout(); if not L then return nil, err end
+  local g = GMLayout.globalObject(L); if g == 0 then return nil, 'global object not found' end
+  return members(L, g)
 end
 function External.instances()
-  local _, b = External.nameTable(); if not b then return nil, 'external layout does not match' end
-  local mgr = rq(b + L.instMgr); local hm = mgr and rq(mgr + L.instMap)
-  if not hm then return nil, 'instance manager unavailable' end
-  local cap, slots = ri(hm), rq(hm + 16)
-  if not slots or not cap or cap <= 0 or cap > L.maxSlots then return nil, 'bad instance map' end
+  local L, err = External.layout(); if not L then return nil, err end
   local out = {}
-  for i = 0, cap - 1 do
-    local s = slots + i * L.instSlot
-    local inst = (ri(s + 16) or 0) ~= 0 and rq(s + 8)
-    if inst and ri(inst + L.instKind) == 1 then
-      out[#out + 1] = { id = #out + 1, address = inst,
-        object = string.format('instance @%X (x=%.0f y=%.0f)', inst, readFloat(inst + L.instX) or 0, readFloat(inst + L.instY) or 0) }
-    end
+  for _, it in ipairs(GMLayout.instances(L)) do
+    out[#out + 1] = { id = it[3], address = it[1], object = it[2] }
   end
   return out
 end
 function External.members(_, inst)
-  local tbl = External.nameTable(); if not tbl then return nil, 'external layout does not match' end
-  return members(inst.address, tbl)
+  local L, err = External.layout(); if not L then return nil, err end
+  return members(L, inst.address)
 end
 
 ------------------------------------------------------------------ backend selection
@@ -261,7 +234,7 @@ function GM.backend()
   if GM.cached == pid then return Injected, pid end
   if Injected.available(pid) then GM.cached = pid; return Injected, pid end
   if External.available() then return External, pid end
-  return nil, 'no RunnerCE pipe and no known external layout in this process'
+  return nil, 'no RunnerCE pipe, and gm_layout found no GameMaker runner: ' .. tostring(select(2, External.layout()))
 end
 GM.Injected, GM.External = Injected, External
 
@@ -441,7 +414,7 @@ local function buildForm()
       if not items then node(n, '[!] ' .. err, {}) return true end
       local groups, order = {}, {}
       for _, it in ipairs(items) do
-        local key = backend == Injected and it.object or 'instances'
+        local key = it.object or 'instances'
         if not groups[key] then groups[key] = {}; order[#order + 1] = key end
         table.insert(groups[key], it)
       end

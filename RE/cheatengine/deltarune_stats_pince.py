@@ -28,6 +28,8 @@
 #         >>> dr.set_value("TP (tension)", 250)   # one-shot write  (alias: dr.poke)
 #         >>> dr.stop()
 #
+#  Needs gm_layout.py from the same folder.
+#
 #  2) Inside PINCE — attach PINCE to DELTARUNE.exe first, then open
 #     "Libpince Engine" (Tools menu) and run:
 #
@@ -47,37 +49,16 @@
 #     Imported as a module its state persists across Engine runs. PINCE already
 #     runs as root (pkexec), so /proc/<pid>/mem is writable.
 #
-#  Layout (reverse-engineered — see ../07_globals_and_variable_storage.md):
-#     g_pGlobalObject = [DELTARUNE.exe + 0x6A9DC0]
-#     varHashMap      = [g_pGlobalObject + 72]   (+0 numSlots i32, +16 slots ptr)
-#     slot (16 B)     = +0 RValue* value | +8 nameIndex i32 | +12 (var_id+1) i32  (<=0 empty)
+#  Layout: nothing is hard-coded. gm_layout.py (same folder) finds the runner's
+#  structures in the running process - RTTI vtables, the global object referenced from
+#  the exe's .data, the variable name table, the array layout and the live instances -
+#  so game updates and other GameMaker builds keep working. The structures themselves:
+#     varHashMap      = [global object + 0x48]  (+0x08 on 2024 runners; +0 capacity, +16 slots)
+#     slot (16 B)     = +0 RValue* value | +8 var id (100000 + name slot) | +12 hash (0 = empty)
 #     RValue (16 B)   = +0 double/ptr | +8 flags | +12 kind (& 0xFFFFFF; 0=REAL, 2=ARRAY)
-#     GMArray         = +0x90 elements (RValue*, stride 16) | +0xA4 length i32
-#     name table ptr  = [DELTARUNE.exe + 0x8C9EE0]; name = [ [tbl] + 8*(nameIndex-100000) ]
-#     alt name table  = [DELTARUNE.exe + 0x5FCD08]
-#
-#  Live-instance enumeration (added 2026-09-17, see ../08_instances.md):
-#     g_pInstanceManager   = [DELTARUNE.exe + 0x6A9DC8]
-#     InstancePoolHashMap  = [ [g_pInstanceManager + 136] ]   <- note the extra
-#       +0 capacity u32 | +8 (unused here) | +16 slots ptr       pointer dereference:
-#                                                                 +136 holds a POINTER
-#                                                                 to the header, not
-#                                                                 the header inline
-#                                                                 (confirmed live -
-#                                                                 reading it inline
-#                                                                 gives a bogus huge
-#                                                                 "capacity" and a
-#                                                                 NULL slots ptr).
-#     InstancePoolSlot (24 B) = +0 value ptr | +8 key ptr (= the instance) | +16 hash u32 (0=empty)
-#     YYObjectBase.kind   = [instance + 0x7C]  (i32; 1 = a real CInstance, not debug-gated)
-#     CInstance.x / .y    = [instance + 232] / [instance + 236]  (both 4-byte float)
-#     Every live instance (any GML object, not just the player party) is reachable this
-#     way — this is a NEW capability beyond the global-hashmap stat walk above: it lets
-#     the trainer see *positions* of everything currently alive in the room. It does NOT
-#     (yet) tell you *which GML object* an instance is — the natural per-type index field
-#     (`YYObjectBase.typeIndex`, self+0x70) is debug-build-only and unreliable here in a
-#     retail build; unconfirmed further, so `list_instances()` reports positions/pointers
-#     only, not object names. See ../08_instances.md for the open ends.
+#     array           = elements (RValue*, stride 16) and length: +0x90/+0xA4 on DELTARUNE
+#     name            = [ [name table] + 8*(var id-100000) ]
+#  See ../07_globals_and_variable_storage.md and ../08_instances.md.
 # ============================================================================
 
 from __future__ import annotations
@@ -88,6 +69,9 @@ import struct
 import sys
 import threading
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gm_layout  # noqa: E402
 
 # --------------------------------------------------------------- FALLBACK CONFIG
 # Only used if the by-name table can't be read. Put your CURRENT values here.
@@ -131,26 +115,11 @@ STATS = [
 
 # --------------------------------------------------------------------- LAYOUT
 MODULE      = "DELTARUNE.exe"
-RVA_GLOBAL  = 0x6A9DC0     # -> g_pGlobalObject
-RVA_NAMES   = 0x8C9EE0     # -> user-var name table pointer
-RVA_NAMES_A = 0x5FCD08     # -> alternate name table pointer
-OFF_VARHASH = 72
 SLOT_STRIDE = 16
-ARR_ELEMS   = 0x90
-ARR_LEN     = 0xA4
-NAME_BIAS   = 100000
-MAX_SLOTS   = (16 << 20) // SLOT_STRIDE   # sanity cap on numSlots
-
-# Live-instance enumeration (see the module docstring's layout note above and
-# ../08_instances.md — confirmed 2026-09-17 while decompiling InstancePool_HashMap_Insert).
-RVA_INSTANCE_MGR     = 0x6A9DC8   # -> g_pInstanceManager
-OFF_INSTANCE_HASHMAP = 136        # g_pInstanceManager + 136 -> InstancePoolHashMap header
-INSTANCE_SLOT_STRIDE = 24         # struct InstancePoolSlot
-OFF_INSTANCE_KIND    = 0x7C       # YYObjectBase.kind (i32); 1 = CInstance
-OFF_INSTANCE_X       = 232        # CInstance.x (float)
-OFF_INSTANCE_Y       = 236        # CInstance.y (float)
-KIND_CINSTANCE       = 1
-MAX_INSTANCE_SLOTS   = (16 << 20) // INSTANCE_SLOT_STRIDE   # sanity cap on capacity
+ARR_ELEMS   = 0x90      # defaults when no layout was discovered (DELTARUNE's runner);
+ARR_LEN     = 0xA4      # Resolver uses the discovered array layout otherwise
+NAME_BIAS   = gm_layout.USER_VARIABLE_BASE
+KIND_CINSTANCE = 1
 
 _NAME_RE = re.compile(rb"[A-Za-z0-9_@]+")
 
@@ -182,7 +151,7 @@ class Mem:
             return None
         try:
             data = os.pread(self.fd, n, addr)
-        except OSError:
+        except (OSError, OverflowError, ValueError):   # unmapped, or a garbage address past 2**63
             return None
         return data if len(data) == n else None
 
@@ -312,9 +281,11 @@ def find_pid():
         except SystemExit:
             continue
         try:
-            g = m.u64(base + RVA_GLOBAL)
-            if g:
+            layout = gm_layout.discover(m, base)
+            if gm_layout.global_object(m, layout):
                 return pid
+        except gm_layout.LayoutError:
+            pass
         finally:
             m.close()
     return candidates[0] if candidates else None
@@ -324,35 +295,30 @@ def find_pid():
 #  GML global-variable hashmap walk
 # ============================================================================
 class Resolver:
-    def __init__(self, mem: Mem, base: int):
+    def __init__(self, mem: Mem, base: int, layout: "gm_layout.Layout | None" = None):
         self.mem = mem
         self.base = base
+        self.layout = layout       # gm_layout.Layout, discovered in Trainer.start()
         self.name_base = None      # resolved name-table pointer, or None
         self.name_ok = False
 
     # -- primitives -----------------------------------------------------------
     def global_obj(self):
-        return self.mem.u64(self.base + RVA_GLOBAL)
+        return gm_layout.global_object(self.mem, self.layout) if self.layout else None
+
+    def array_offsets(self):
+        """(elements, length) offsets of an array object."""
+        if self.layout and self.layout.array_layout:
+            return self.layout.array_layout
+        return ARR_ELEMS, ARR_LEN
 
     def iter_vars(self):
-        """Yield (rvalue_ptr, var_id, name_index) for every occupied slot."""
+        """Yield (rvalue_ptr, var_id, name_index) for every occupied slot (var_id == name_index)."""
         g = self.global_obj()
         if not g:
             return
-        hm = self.mem.u64(g + OFF_VARHASH)
-        if not hm:
-            return
-        n = self.mem.i32(hm) or 0
-        slots = self.mem.u64(hm + 16)
-        if not slots or n <= 0 or n > MAX_SLOTS:
-            return
-        blob = self.mem.raw(slots, n * SLOT_STRIDE)
-        if not blob:
-            return
-        for i in range(n):
-            val, name_index, key = struct.unpack_from("<Qii", blob, i * SLOT_STRIDE)
-            if key > 0 and val:
-                yield val, key - 1, name_index
+        for key, rvalue in gm_layout.variable_slots(self.mem, g, self.layout.varmap_offset):
+            yield rvalue, key, key
 
     def kind_of(self, rv):
         k = self.mem.u32(rv + 12)
@@ -365,54 +331,20 @@ class Resolver:
         arr = self.mem.u64(rv)
         if not arr:
             return None
-        buf = self.mem.u64(arr + ARR_ELEMS)
-        length = self.mem.i32(arr + ARR_LEN)
+        elems_off, len_off = self.array_offsets()
+        buf = self.mem.u64(arr + elems_off)
+        length = self.mem.i32(arr + len_off)
         if not buf or length is None or i < 0 or i >= length:
             return None
         elem = buf + 16 * i
         return elem if self.kind_of(elem) == 0 else None
 
     # -- live-instance enumeration (../08_instances.md) ----------------------
-    def instance_manager(self):
-        return self.mem.u64(self.base + RVA_INSTANCE_MGR)
-
     def iter_instances(self):
-        """Yield (instance_ptr, kind) for every live entry in g_pInstanceManager's
-        pointer-keyed hashmap. kind==KIND_CINSTANCE (1) is a real game-object
-        CInstance; other kinds (CScriptRef=3, etc.) share the same table because
-        Instance_RegisterWithManager is also called from gml_method() and friends."""
-        mgr = self.instance_manager()
-        if not mgr:
-            return
-        # g_pInstanceManager+136 is a POINTER TO the hashmap header, not the header
-        # itself - confirmed from Instance_RegisterWithManager's actual decompile:
-        # InstancePool_HashMap_Insert(*(QWORD*)(mgr+136), instance, instance). Missing
-        # this extra indirection reads garbage (a huge bogus "capacity" and a NULL
-        # slots pointer) - caught by live-testing against a running game, not by the
-        # static analysis alone. See 08_instances.md.
-        hm = self.mem.u64(mgr + OFF_INSTANCE_HASHMAP)
-        if not hm:
-            return
-        capacity = self.mem.u32(hm)
-        slots = self.mem.u64(hm + 16)
-        if not slots or not capacity or capacity > MAX_INSTANCE_SLOTS:
-            return
-        blob = self.mem.raw(slots, capacity * INSTANCE_SLOT_STRIDE)
-        if not blob:
-            return
-        for i in range(capacity):
-            _value, key, h = struct.unpack_from("<QQI", blob, i * INSTANCE_SLOT_STRIDE)
-            if h != 0 and key:
-                yield key, self.instance_kind(key)
-
-    def instance_kind(self, ptr):
-        k = self.mem.i32(ptr + OFF_INSTANCE_KIND)
-        return k if k is not None else -1
-
-    def instance_pos(self, ptr):
-        """(x, y) floats for a live CInstance, or None if unreadable."""
-        b = self.mem.raw(ptr + OFF_INSTANCE_X, 8)
-        return struct.unpack("<ff", b) if b else None
+        """Yield (instance_ptr, object name, id, x, y) for every live CInstance (a scan of
+        writable memory for the CInstance vtable; see gm_layout.instances)."""
+        for ptr, name, iid, _index, x, y in gm_layout.instances(self.mem, self.layout, self.mem.pid):
+            yield ptr, name, iid, x, y
 
     # -- name resolution ----------------------------------------------------
     @staticmethod
@@ -429,8 +361,7 @@ class Resolver:
         return s if self._plausible(s) else None
 
     def detect_name_table(self):
-        for rva in (RVA_NAMES, RVA_NAMES_A):
-            tbl = self.mem.u64(self.base + rva)
+        for tbl in (gm_layout.name_table(self.mem, self.layout) if self.layout else 0,):
             if not tbl:
                 continue
             seen = set()
@@ -510,8 +441,9 @@ def build_specs_by_value(r: Resolver):
         if r.kind_of(rv) != 2:
             continue
         arr = r.mem.u64(rv)
-        buf = r.mem.u64(arr + ARR_ELEMS) if arr else None
-        length = r.mem.i32(arr + ARR_LEN) if arr else None
+        elems_off, len_off = r.array_offsets()
+        buf = r.mem.u64(arr + elems_off) if arr else None
+        length = r.mem.i32(arr + len_off) if arr else None
         if buf and length and length >= 4:
             if all(approx(r.mem.f64(buf + 16 * cid), CFG["hp_party"][cid - 1]) for cid in (1, 2, 3)):
                 health_rvs.append(rv)
@@ -578,9 +510,19 @@ class Trainer:
             print(f"[!] pid {pid}: DELTARUNE.exe module not mapped")
             return self
         self.mem = Mem(pid)
-        self.r = Resolver(self.mem, base)
+        try:
+            layout = gm_layout.discover(self.mem, base)
+        except gm_layout.LayoutError as e:
+            print(f"[!] pid {pid}: GameMaker runner structures not found: {e}")
+            self.mem.close()
+            self.mem = None
+            return self
+        self.r = Resolver(self.mem, base, layout)
         print(f"[*] pid {pid}  module {MODULE} @ {base:#x}"
               f"{'  (read-only!)' if not self.mem.writable else ''}")
+        print(f"[*] layout: global object @ {self.r.global_obj() or 0:#x} (slot {layout.global_slots[0]:#x}),"
+              f" name table slot {layout.name_slot:#x}, variable map +{layout.varmap_offset:#x},"
+              f" arrays {tuple(hex(o) for o in layout.array_layout) if layout.array_layout else '?'}")
         if not self.r.global_obj():
             print("[!] global object is null - load a save / be in-game, then call dr.start() again")
             return self
@@ -717,34 +659,25 @@ class Trainer:
             print(f"   {desc:<42} {astr:>16} = {vstr}{tag}")
 
     def list_instances(self, kind=KIND_CINSTANCE, limit=200):
-        """List live instances via g_pInstanceManager (../08_instances.md).
+        """List live instances with their object name, id and position (../08_instances.md).
 
-        kind=1 (default) filters to real CInstance game objects; pass kind=None
-        to see every entry regardless of kind (includes CScriptRef method refs
-        etc. sharing the same table). Prints pointer + (x, y); does not (yet)
-        identify *which* GML object each instance is - see the module docstring
-        and 08_instances.md's open ends for why (typeIndex is debug-build-only).
-        Returns the list of (ptr, kind, x, y) tuples.
+        Found by scanning the game's memory for the CInstance vtable, so it takes a few
+        seconds. `kind` is kept for compatibility: only real CInstances are listed.
+        Returns the list of (ptr, object name, id, x, y) tuples.
         """
         if not self.r:
             print("(not resolved - call start() first)")
             return []
         out = []
-        n = 0
-        for ptr, k in self.r.iter_instances():
-            if kind is not None and k != kind:
-                continue
-            pos = self.r.instance_pos(ptr) if k == KIND_CINSTANCE else None
-            x, y = pos if pos else (None, None)
-            out.append((ptr, k, x, y))
-            n += 1
-            if n >= limit:
+        for row in self.r.iter_instances():
+            out.append(row)
+            if len(out) >= limit:
                 print(f"[*] stopping at limit={limit} (pass a higher limit for more)")
                 break
-        for ptr, k, x, y in out:
-            pos_str = f"x={x:.1f} y={y:.1f}" if x is not None else "(no position - not a CInstance)"
-            print(f"   0x{ptr:x}  kind={k}  {pos_str}")
-        print(f"[*] {len(out)} instance(s){' (kind=' + str(kind) + ')' if kind is not None else ''}")
+        for ptr, name, iid, x, y in out:
+            pos_str = f"x={x:.1f} y={y:.1f}" if x is not None else "(no position)"
+            print(f"   0x{ptr:x}  {name:<32} id={iid}  {pos_str}")
+        print(f"[*] {len(out)} instance(s)")
         return out
 
     def get(self, pattern):
@@ -842,7 +775,7 @@ class Trainer:
             else:
                 if self.r.arr_elem_addr(rv, meta["index"]) is None:
                     continue
-                expr = typedefs.PointerChainRequest(hex(rv), [ARR_ELEMS, 16 * meta["index"]])
+                expr = typedefs.PointerChainRequest(hex(rv), [self.r.array_offsets()[0], 16 * meta["index"]])
             try:
                 item = win.add_entry_to_addresstable("[DR] " + sp["desc"], expr, f64)
                 self.pince_rows.append(item)
