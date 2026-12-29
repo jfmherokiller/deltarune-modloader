@@ -58,6 +58,14 @@ struct like this.
 | +0x80 | `int secondaryKind` | Ctor's third param; `0xFFFFFF` observed for the global object. Purpose TBC |
 | +0x84 | `unk_84` | Zeroed; not yet analyzed |
 
+**2024 runners differ** (seen live on the 2024.14 YYC runner of Dwarf Eats Mountain,
+2026-12-29): the variable hashmap is at **`+0x08`**, the slot this table gives to `members`, and a
+`GMArray` keeps its elements at `+0x08` and length at `+0x24` instead of `+0x90`/`+0xA4`.
+`CInstance` points to its `CObjectGM` at `+0x88` instead of `+0x90`
+([08_instances.md](08_instances.md)). The hashmap header and the 16-byte
+`{RValue*, var_id, hash}` slots are unchanged. `cheatengine/gm_layout.py <pid>` prints which
+layout a running game uses; `tools/runner_scan.py` gives the expected one per runner family.
+
 Declared in the IDB as `struct YYObjectBase` (flat — see the class-hierarchy note below
 for why a flat struct is the right call here despite real C++ inheritance existing).
 

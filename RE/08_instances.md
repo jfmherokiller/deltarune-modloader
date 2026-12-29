@@ -103,7 +103,7 @@ The debug-only type links above are not needed to tell which object an instance 
 ```
 name = (char*) [[instance + 0x90]]       2023 runners (DELTARUNE v0.0.253)
                 [[instance + 0x88]]       2024.14 runners (YYC, Dwarf Eats Mountain)
-id, object_index = int32 at instance + 0xB4 / + 0xB8     (block at +0xB0 on DELTARUNE)
+id, object_index = int32 at instance + 0xB4 / + 0xB8     (block at +0xB0 on both runners)
 x, y            = float at instance + 0xE8 / + 0xEC
 ```
 

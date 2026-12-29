@@ -17,6 +17,9 @@ update or another GameMaker game does not break it:
 Supports the 64-bit Windows runner (also under Wine/Proton). `mem` is any object with
 raw(addr, n) -> bytes|None, u64(addr), i32(addr) and cstr(addr, maxlen); the trainers' Mem class.
 Same method as PINCE's libpince/gmcore.py (Tools -> Dissect GameMaker).
+
+Run it to see which layout a running game uses (Linux, also Wine/Proton games):
+    python3 RE/cheatengine/gm_layout.py <pid or exe name> [--instances]
 """
 from __future__ import annotations
 
@@ -351,3 +354,99 @@ def instances(mem, layout, pid):
         if info:
             out.append((address, *info))
     return sorted(out, key=lambda row: (row[1].lower(), row[2]))
+
+
+# ---------------------------------------------------------------- command line
+class ProcMem:
+    """Read-only /proc/<pid>/mem access with the interface discover() expects."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.fd = open(f"/proc/{pid}/mem", "rb", buffering=0)
+
+    def raw(self, addr, n):
+        try:
+            self.fd.seek(addr)
+            data = self.fd.read(n)
+        except (OSError, OverflowError, ValueError):
+            return None
+        return data if data and len(data) == n else None
+
+    def u64(self, addr):
+        b = self.raw(addr, 8) if addr else None
+        return struct.unpack("<Q", b)[0] if b else None
+
+    def i32(self, addr):
+        b = self.raw(addr, 4) if addr else None
+        return struct.unpack("<i", b)[0] if b else None
+
+    def cstr(self, addr, maxlen):
+        b = (self.raw(addr, maxlen + 1) or self.raw(addr, 16)) if addr else None
+        if not b or b"\0" not in b:
+            return None
+        return b[:b.index(b"\0")].decode("utf-8", "replace")
+
+
+def runner_module(pid):
+    """(base, path) of the process' main runner exe: the lowest-mapped .exe."""
+    best = None
+    with open(f"/proc/{pid}/maps") as maps:
+        for line in maps:
+            parts = line.split(None, 5)
+            path = parts[5].strip() if len(parts) > 5 else ""
+            if path.lower().endswith(".exe") and int(parts[2], 16) == 0:
+                base = int(parts[0].split("-")[0], 16)
+                if best is None or base < best[0]:
+                    best = (base, path)
+    return best
+
+
+def find_process(arg):
+    if arg.isdigit():
+        return int(arg)
+    import os
+    for pid in sorted((int(p) for p in os.listdir("/proc") if p.isdigit()), reverse=True):
+        try:
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if arg.lower() in cmd.lower() and ".exe" in cmd.lower() and runner_module(pid):
+            return pid
+    raise SystemExit(f"no running process matches {arg!r}")
+
+
+def main(argv):
+    if not argv:
+        raise SystemExit(__doc__)
+    pid = find_process(argv[0])
+    module = runner_module(pid)
+    if not module:
+        raise SystemExit(f"pid {pid}: no .exe mapped")
+    mem = ProcMem(pid)
+    layout = discover(mem, module[0])
+    g = global_object(mem, layout)
+    count = len(variable_slots(mem, g, layout.varmap_offset))
+    table = name_table(mem, layout)
+    named = sum(1 for key, _ in variable_slots(mem, g, layout.varmap_offset) if name_from_table(mem, table, key))
+    print(f"pid {pid}  {module[1]} @ {module[0]:#x}")
+    print(f"  vtables          YYObjectBase {layout.vtable_object:#x}, CInstance {layout.vtable_instance:#x}")
+    print(f"  global object    {g:#x} (pointer at {layout.global_slots[0]:#x}), {count} variables, {named} named")
+    print(f"  variable map     YYObjectBase+{layout.varmap_offset:#x}")
+    print(f"  name table       {table:#x} (pointer at {layout.name_slot:#x})" if table else "  name table       not found")
+    if layout.array_layout:
+        print(f"  arrays           elements +{layout.array_layout[0]:#x}, length +{layout.array_layout[1]:#x}")
+    else:
+        print("  arrays           not calibrated (no global arrays)")
+    rows = instances(mem, layout, pid)
+    print(f"  CInstance        object +{layout.object_offset:#x}, id/object_index block +{layout.member_offset:#x}"
+          if layout.object_offset is not None and layout.member_offset is not None else "  CInstance        offsets not calibrated")
+    print(f"  instances        {len(rows)}")
+    if "--instances" in argv:
+        for address, name, iid, index, x, y in rows:
+            position = f"x={x:.1f} y={y:.1f}" if x is not None else ""
+            print(f"    {address:#x}  {name:<32} id={iid:<8} object_index={index:<5} {position}")
+
+
+if __name__ == "__main__":
+    import sys
+    main(sys.argv[1:])

@@ -106,6 +106,15 @@ are not a usable marker: DELTARUNE's data.win has neither.
 | Arrays | 2D, copy-on-write | 2D (unverified) | 1D of RValue, nested | 1D | 1D |
 | YYTK Next support (upstream table) | ❌ | 🟠 limited | ✅ | ✅ | ✅ |
 | Our support today | offline data.win only | none | untested | full (VM) | full (YYC) |
+| `YYObjectBase` variable map | n/a | ? | ? | `+0x48` | `+0x08` |
+| Array elements / length | n/a | ? | ? | `+0x90` / `+0xA4` | `+0x08` / `+0x24` |
+| `CInstance` → `CObjectGM*` (name) | n/a | ? | ? | `+0x90` | `+0x88` |
+
+The memory-layout rows were read live from the running games (2026-12-29,
+`python3 RE/cheatengine/gm_layout.py <pid>`). Both families keep `{flags, id, object_index}` at
+`CInstance+0xB0` and x/y at `+0xE8`/`+0xEC`. The in-process layers go through YYToolkit and do not
+depend on these offsets; the external tools (PINCE's Dissect GameMaker, `RE/cheatengine`) calibrate
+them on the running game, so `?` columns are expected to work but are untested.
 
 ## What our layers depend on, per runner
 

@@ -12,7 +12,8 @@ builds (game.unx / game.ios) are listed but not analysed.
 For each game: runner exe architecture (Aurie/YYToolkit and our version.dll are x64-only),
 imports (VERSION.dll = our proxy can load), the anchor strings our resolvers search for
 (runner_file_io.hpp, vm_hooks.hpp, ModHost), and the data.win header (bytecode version,
-whether a CODE chunk exists: VM game; none: YYC). Counts of 1 mean the string anchor is
+whether a CODE chunk exists: VM game; none: YYC), and the family's memory layout if one was
+observed (MEMORY_LAYOUT; external trainers in RE/cheatengine find it live anyway). Counts of 1 mean the string anchor is
 usable; byte signatures are x64 code and are not checked here (tools/file_io_sigs.py does).
 """
 import glob, json, os, re, struct, sys
@@ -109,6 +110,13 @@ FAMILIES = [
     ("1.4", "bytecode <= 16 (GMS 1.x; UNDERTALE)"),
 ]
 
+# Memory layout of each family as observed live (RE/cheatengine/gm_layout.py <pid> prints a running
+# game's). Only the families with a local game are known; external tools calibrate the rest live.
+MEMORY_LAYOUT = {
+    "2024+": "variable map YYObjectBase+0x08, arrays +0x08/+0x24, CInstance object +0x88 (DEM 2024.14)",
+    "2022.8-2023": "variable map YYObjectBase+0x48, arrays +0x90/+0xA4, CInstance object +0x90 (DELTARUNE)",
+}
+
 
 def family(dw, vers):
     """Family name for one game (see FAMILIES); dw = datawin() result or None."""
@@ -199,7 +207,8 @@ def sweep(roots, as_json):
                          "timestamp": pi["timestamp"], "runner_version": vers,
                          "bytecode": dwi.get("bytecode_version"),
                          "kind": "VM" if dwi.get("CODE_chunk_bytes") else "YYC",
-                         "embedded": off is not None, "family": family(dwi, vers)})
+                         "embedded": off is not None, "family": family(dwi, vers),
+                         "memory_layout": MEMORY_LAYOUT.get(family(dwi, vers))})
     if as_json:
         print(json.dumps(rows, indent=1))
         return
@@ -248,8 +257,9 @@ def main():
               f"runner version: {', '.join(v['version_strings']) or 'not embedded'}")
         if w:
             kind = "VM (CODE chunk)" if w.get("CODE_chunk_bytes") else "YYC (no CODE chunk)"
-            print(f"   data.win: bytecode {w.get('bytecode_version')}, {kind}, "
-                  f"family {family(w, v['version_strings'])}")
+            fam = family(w, v["version_strings"])
+            print(f"   data.win: bytecode {w.get('bytecode_version')}, {kind}, family {fam}")
+            print(f"   memory layout: {MEMORY_LAYOUT.get(fam, 'not observed for this family (gm_layout.py <pid> finds it live)')}")
         for (s, n), why in zip(v["anchors"].items(), ANCHORS.values()):
             print(f"   {n:5}  {s[:58]:60} {why}")
 

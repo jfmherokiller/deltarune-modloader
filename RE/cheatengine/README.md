@@ -187,7 +187,9 @@ process, so a game update (new exe layout) or another GameMaker game doesn't bre
 | instances | a scan of writable memory for the `CInstance` vtable; object name via `CObjectGM*` at `+0x90` (`+0x88` on 2024) |
 
 `gm_layout.py` and PINCE's *Tools → Dissect GameMaker* (`libpince/gmcore.py`) use the same
-method. `test_ce_live.lua` runs the CE scripts against a live game on Linux with a minimal
+method. `python3 gm_layout.py <pid or exe name> [--instances]` prints the layout a running
+game uses (DELTARUNE: map `+0x48`, arrays `+0x90`/`+0xA4`; Dwarf Eats Mountain, 2024.14: `+0x08`,
+`+0x08`/`+0x24`). `test_ce_live.lua` runs the CE scripts against a live game on Linux with a minimal
 stand-in for the CE Lua API:
 `lua test_ce_live.lua <pid> DELTARUNE.exe gm_layout.lua deltarune_stats.lua -e 'dr_instances()'`.
 
