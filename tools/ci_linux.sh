@@ -3,9 +3,11 @@
 # clang-cl against an MSVC sysroot (tools/clang-cl-env.sh), runs the plugin tests, and builds and
 # runs the editor's native test suite under wine. Any failing step fails the script.
 #   tools/ci_linux.sh            all stages
-#   tools/ci_linux.sh <stage>... plugins | plugin-tests | editor-native | editor-node | editor-app
+#   tools/ci_linux.sh <stage>... compiler-tests | plugins | plugin-tests | editor-native | editor-node |
+#                                editor-app
 # Needs clang, lld, llvm (llvm-readobj), wine, node/npm, xvfb-run (editor-app), a C++20 host
-# compiler and the YYToolkit submodule.
+# compiler and the YYToolkit submodule. compiler-tests needs only python3, the .NET 10 SDK and the
+# UndertaleModTool submodule (recursive).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -18,6 +20,16 @@ endstep() { echo "::endgroup::"; }
 # those DLLs is load-tested under wine (all export ModuleInitialize).
 PLUGINS=(modloader/yytk_plugin modloader/yytk_probe modloader/loosemods modloader/modhost
     modloader/yyc_interop modloader/yyc_runtime_dump modloader/yyc_vm_probe)
+
+compiler_tests() {
+    # Without dotnet the decompiler round-trip tests skip silently, so require it. The tests that
+    # need a game's data.win still skip where no game is installed.
+    step "loose-mod compiler build and compiler/tests"
+    command -v dotnet >/dev/null || { echo "dotnet missing: compiler-tests needs the .NET 10 SDK" >&2; exit 1; }
+    compiler/build.sh linux-x64
+    python3 -m unittest discover -s compiler/tests -v
+    endstep
+}
 
 plugins() {
     step "build version.dll, YYToolkit and plugins (clang-cl)"
@@ -124,9 +136,10 @@ editor_app() {
 }
 
 stages=("$@")
-[[ ${#stages[@]} -gt 0 ]] || stages=(plugins plugin-tests editor-native editor-node editor-app)
+[[ ${#stages[@]} -gt 0 ]] || stages=(compiler-tests plugins plugin-tests editor-native editor-node editor-app)
 for s in "${stages[@]}"; do
     case $s in
+        compiler-tests) compiler_tests ;;
         plugins) plugins ;;
         plugin-tests) plugin_tests ;;
         editor-native) editor_native ;;

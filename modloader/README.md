@@ -170,8 +170,13 @@ When the game reads a `data.win` that any enabled mod has loose assets for, the 
 runs UTMT's own library (`mods\tools\ImportLooseMod.csx`) on the vanilla file, applying
 all mods in load order (a later mod wins on the same name). Sprites and sounds are imported
 before code, so GML can reference new asset names. The patched data goes to the game
-from memory. The `data.win` on disk is never modified. On any error the game runs vanilla,
-and the details go to `mods\modloader.gml.log`.
+from memory. The `data.win` on disk is never modified.
+
+**When a mod is broken**, the others still load. A mod with a full `.gml` that doesn't compile is
+left out as a whole for that `data.win`, because the rest of it may call the missing code. A sprite
+with an unreadable or oversized PNG, and a patch that doesn't apply, are skipped on their own. If
+nothing usable is left, or on any other error, the game runs vanilla. `mods\modloader.gml.log`
+names each skipped mod and file (search for `ERROR` and `WARN`).
 
 **Compile cache.** The compiler's output is kept in `mods\cache\loosegml\<chapter>\` (`data.win`
 plus `manifest.txt`) and served again on the next launch as long as nothing it depends on

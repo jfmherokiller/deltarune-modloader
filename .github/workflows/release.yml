@@ -1,6 +1,6 @@
 name: release
 
-# Every push to main (or a manual run) builds from source: the thin version.dll bootstrap,
+# Every push to main (or a manual run) first runs linux-ci.yml; only when that passes it builds from source: the thin version.dll bootstrap,
 # YYToolkit (fork submodule), the LooseMods and ModHost Aurie modules, the example YYTK plugin
 # the loose-mod compiler and Runner Studio (Electron app + RunnerEditor.dll); fetches AurieCore
 # v2.0.2, packages both zips and publishes a release tagged with the next vX.Y.Z (see "Version").
@@ -24,7 +24,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  linux-ci:
+    uses: ./.github/workflows/linux-ci.yml
+    permissions:
+      contents: read
+
   build:
+    needs: linux-ci
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7

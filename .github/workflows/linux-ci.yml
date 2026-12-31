@@ -3,11 +3,22 @@ name: linux-ci
 # Builds every plugin on ubuntu with clang-cl against an xwin MSVC sysroot, runs the plugin tests
 # (native unit tests, DLL load tests under wine) and the editor's native test suite under wine,
 # then the editor's Node tests against those wine-hosted fixtures, and packages/starts the Runner
-# Studio Electron app. Same script as locally:
-# tools/ci_linux.sh (docs/linux.md, "CI").
+# Studio Electron app. Also builds the loose-mod compiler and runs compiler/tests. Same script as
+# locally: tools/ci_linux.sh (docs/linux.md, "CI").
+#
+# release.yml calls this workflow and publishes only when it passes. So the push trigger covers
+# just the paths release.yml ignores (keep the two lists equal); other pushes run it from there.
 on:
+  workflow_call:
   push:
     branches: [main]
+    paths:
+      - "**.md"
+      - "docs/**"
+      - "RE/**"
+      - ".github/workflows/linux-ci.yml"
+      - "tools/ci_linux.sh"
+      - "tools/ci/**"
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -16,7 +27,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: linux-ci-${{ github.ref }}
+  # github.workflow is "release" when called from there: the two must not cancel each other
+  group: linux-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -36,6 +48,16 @@ jobs:
 
       - name: YYToolkit submodule
         run: git submodule update --init --depth 1 external/YYToolkit || git submodule update --init external/YYToolkit
+
+      - name: UndertaleModTool submodule (with Underanalyzer)
+        run: git submodule update --init --recursive external/UndertaleModTool
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Compiler build and tests
+        run: tools/ci_linux.sh compiler-tests
 
       - name: Toolchain (clang-cl, lld, wine)
         run: |
