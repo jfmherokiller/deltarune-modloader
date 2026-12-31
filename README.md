@@ -76,7 +76,8 @@ To uninstall, delete `version.dll`.
 - **Linux:** `build.sh` next to each `build.bat` (clang-cl + lld) and `tools/build_yytoolkit.sh`.
   Playing under Proton, the Linux mod tools and the editor: [`docs/linux.md`](docs/linux.md).
 
-Every push to `main` that changes code runs [`.github/workflows/release.yml`](.github/workflows/release.yml):
+Every push to `main` that changes code runs [`.github/workflows/release.yml`](.github/workflows/release.yml).
+It first runs the Linux CI (`linux-ci.yml`), and only when that passes
 it builds all three from source on `windows-2022`, downloads AurieCore v2.0.2 (hash-checked), and
 publishes a release with the next patch version (`v0.1.1`, `v0.1.2`, …). Pushes that only change
 docs (`*.md`, `docs/`, `RE/`) don't make a release. You can also start it by hand from the Actions tab.

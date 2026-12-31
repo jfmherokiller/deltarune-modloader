@@ -21,6 +21,9 @@
 // Order is deterministic: roots in DR_MOD_DIRS order (the loader's load order: load_order.txt,
 // then alphabetical; all_chapters before the chapter folder), files inside a root sorted by
 // name (ordinal, case-insensitive). Later roots win full replacements; patches stack in order.
+// Failures stay inside one mod: a mod with a full .gml that does not compile is left out as a whole
+// and the import starts over without it (see "full replacements"); a sprite whose PNG can't be
+// used, and a patch that does not apply, are skipped on their own. Each one is logged.
 using System;
 using System.IO;
 using System.Linq;
@@ -48,6 +51,7 @@ var spriteOrigins = new Dictionary<string, (int, int)>(StringComparer.Ordinal);
 var sounds = new Dictionary<string, string>(StringComparer.Ordinal);
 var soundProviders = new Dictionary<string, List<string>>(StringComparer.Ordinal);   // name -> files, load order
 var gml = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+var gmlRoots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);   // code entry -> mod root of its file
 var patchFiles = new List<string>();
 foreach (string root in roots)
 {
@@ -57,15 +61,17 @@ foreach (string root in roots)
         foreach (string f in Directory.GetFiles(sd, "*.png", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
         {
             var m = frameRx.Match(Path.GetFileNameWithoutExtension(f));
-            if (!m.Success) { Console.WriteLine($"[DR] WARN sprite file without _<frame>: {f} (skipped)"); continue; }
+            if (!m.Success || !int.TryParse(m.Groups[2].Value, out int frameNo)) { Console.WriteLine($"[DR] WARN sprite file without _<frame>: {f} (skipped)"); continue; }
             if (!spriteFrames.TryGetValue(m.Groups[1].Value, out var frames))
                 spriteFrames[m.Groups[1].Value] = frames = new SortedDictionary<int, string>();
-            frames[int.Parse(m.Groups[2].Value)] = f;
+            frames[frameNo] = f;
         }
         foreach (string f in Directory.GetFiles(sd, "*.origin.txt", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
         {
             var p = File.ReadAllText(f).Split(new[] { ' ', ',', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            if (p.Length >= 2) spriteOrigins[Path.GetFileName(f)[..^".origin.txt".Length]] = (int.Parse(p[0]), int.Parse(p[1]));
+            if (p.Length >= 2 && int.TryParse(p[0], out int originX) && int.TryParse(p[1], out int originY))
+                spriteOrigins[Path.GetFileName(f)[..^".origin.txt".Length]] = (originX, originY);
+            else Console.WriteLine($"[DR] WARN {f} is not \"x y\" (two whole numbers); ignored");
         }
     }
     string snd = Path.Combine(root, "sounds");
@@ -89,7 +95,10 @@ foreach (string root in roots)
                 fn.EndsWith(".diff", StringComparison.OrdinalIgnoreCase))
                 patchFiles.Add(f);                                   // applied in mod order
             else if (fn.EndsWith(".gml", StringComparison.OrdinalIgnoreCase))
+            {
                 gml[Path.GetFileNameWithoutExtension(f)] = f;        // later mod wins
+                gmlRoots[Path.GetFileNameWithoutExtension(f)] = root;
+            }
         }
 }
 Console.WriteLine($"[DR] {roots.Count} mod root(s): {spriteFrames.Count} sprite(s), {sounds.Count} sound(s), {gml.Count} GML file(s), {patchFiles.Count} patch file(s)");
@@ -162,6 +171,12 @@ string ModOf(string path)
                                          || p.Equals("sounds", StringComparison.OrdinalIgnoreCase));
     if (i >= 2 && parts[i - 2].Equals("mods", StringComparison.OrdinalIgnoreCase)) return parts[i - 1];
     return i >= 2 ? parts[i - 2] : path;
+}
+// mods\<Mod>\<chapter|all_chapters> -> <Mod>; launcher root: mods\<Mod> (or mods\<Mod>\.) -> <Mod>
+string ModOfRoot(string root)
+{
+    var dir = new DirectoryInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)));
+    return dir.Parent is null || dir.Parent.Name.Equals("mods", StringComparison.OrdinalIgnoreCase) ? dir.Name : dir.Parent.Name;
 }
 string NearestSprite(string name)
 {
@@ -238,19 +253,35 @@ if (spriteFrames.Count > 0)
 
 void ImportSprites()
 {
+    const int PAGE = 2048, PAD = 2;
     var images = new List<(string sprite, int frame, MagickImage img)>();
     try
     {
-        foreach (var (name, frames) in spriteFrames.OrderBy(k => k.Key, StringComparer.Ordinal))
+        foreach (var (name, frames) in spriteFrames.OrderBy(k => k.Key, StringComparer.Ordinal).ToList())
+        {
+            // An unusable PNG skips its whole sprite: dropping one frame could leave a hole.
+            int firstImage = images.Count;
+            string problem = null;
             foreach (var (frame, path) in frames)
             {
-                var img = new MagickImage(path);
-                img.Format = MagickFormat.Png32;
-                images.Add((name, frame, img));
+                try
+                {
+                    var img = new MagickImage(path);
+                    images.Add((name, frame, img));
+                    img.Format = MagickFormat.Png32;
+                    if (img.Width > PAGE || img.Height > PAGE) problem = $"{path} is {img.Width}x{img.Height}, larger than {PAGE}x{PAGE}";
+                }
+                catch (Exception e) { problem = $"can't read {path} ({e.GetType().Name}: {e.Message})"; }
+                if (problem != null) break;
             }
+            if (problem is null) continue;
+            for (int i = firstImage; i < images.Count; i++) images[i].img.Dispose();
+            images.RemoveRange(firstImage, images.Count - firstImage);
+            spriteFrames.Remove(name);
+            Console.WriteLine($"[DR] ERROR sprite {name}: {problem}; sprite skipped");
+        }
 
         // simple shelf packer, 2 px padding, pages up to 2048x2048
-        const int PAGE = 2048, PAD = 2;
         var order = images.OrderByDescending(i => i.img.Height).ThenByDescending(i => i.img.Width)
                           .ThenBy(i => i.sprite, StringComparer.Ordinal).ThenBy(i => i.frame).ToList();
         var pages = new List<List<(int x, int y, (string sprite, int frame, MagickImage img) item)>>();
@@ -259,7 +290,6 @@ void ImportSprites()
         foreach (var it in order)
         {
             int w = (int)it.img.Width, h = (int)it.img.Height;
-            if (w > PAGE || h > PAGE) throw new ScriptException($"sprite {it.sprite}_{it.frame} is larger than {PAGE}x{PAGE}");
             if (cx + w > PAGE) { cx = 0; cy += rowH + PAD; rowH = 0; }
             if (cy + h > PAGE) { pages.Add(cur); cur = new(); cx = 0; cy = 0; rowH = 0; }
             cur.Add((cx, cy, it));
@@ -444,18 +474,74 @@ GmlObjectCompiler.ObjectCompiler.DefineModloaderBuiltins(Data);
 #endif
 
 // ---------------------------------------------------------------- code: full replacements
+// All files compile as one batch, so they can call each other. When that fails, each file is tried
+// alone to find the broken ones, and the import starts over without the mods they belong to. The
+// whole mod goes, not just the file: the rest of it would call code that isn't there and fail in
+// the middle of the game. Starting over in a new process gives a clean Data (the trial compiles
+// and the mod's sprites and sounds are already in this one) and lets an earlier mod's version of
+// the same entry win again.
 if (gml.Count > 0)
 {
-    var group = new UndertaleModLib.Compiler.CodeImportGroup(Data) { AutoCreateAssets = true };
-    foreach (var kv in gml.OrderBy(k => k.Key, StringComparer.Ordinal))
-        group.QueueReplace(kv.Key, File.ReadAllText(kv.Value));
-    var result = group.Import(false);
-    if (!result.Successful)
+    string codeError = ImportCode(gml.Keys);
+    if (codeError != null)
     {
-        Console.WriteLine(result.PrintAllErrors(true));
-        throw new ScriptException("GML import failed");
+        Console.WriteLine($"[DR] WARN GML import failed, looking for the mod(s) that cause it:\n{codeError}");
+        var brokenMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string entry in gml.Keys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            string entryError = ImportCode(new[] { entry });
+            if (entryError is null) continue;
+            brokenMods.Add(ModOfRoot(gmlRoots[entry]));
+            Console.WriteLine($"[DR] ERROR {gml[entry]} does not compile:\n{entryError}");
+        }
+        var goodRoots = roots.Where(r => !brokenMods.Contains(ModOfRoot(r))).ToList();
+        // Every file compiles alone (they only clash together), or no mod is left: run vanilla.
+        if (brokenMods.Count == 0 || goodRoots.Count == 0) throw new ScriptException("GML import failed");
+        Console.WriteLine($"[DR] ERROR mod(s) skipped for this data.win: {string.Join(", ", brokenMods.OrderBy(b => b, StringComparer.OrdinalIgnoreCase))}; " +
+                          $"starting over with the other {goodRoots.Count} mod root(s)");
+        Environment.Exit(RunAgain(goodRoots));
     }
     Console.WriteLine($"[DR] code OK ({gml.Count})");
+}
+
+// Compiles and links the named full replacements as one batch. null when it worked, else why not.
+string ImportCode(IEnumerable<string> entries)
+{
+    try
+    {
+        var group = new UndertaleModLib.Compiler.CodeImportGroup(Data) { AutoCreateAssets = true };
+        foreach (string entry in entries.OrderBy(k => k, StringComparer.Ordinal))
+            group.QueueReplace(entry, File.ReadAllText(gml[entry]));
+        var result = group.Import(false);
+        return result.Successful ? null : result.PrintAllErrors(true);
+    }
+    catch (Exception e) { return $"{e.GetType().Name}: {e.Message}"; }
+}
+
+// Runs this same command line again with fewer mod roots and returns its exit code. The output is
+// passed on (so it ends up in the same log), and the new process sends the result to DR_OUT_PIPE.
+// Each run drops at least one mod, so this ends.
+int RunAgain(List<string> goodRoots)
+{
+    var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath)
+    {
+        UseShellExecute = false, CreateNoWindow = true,
+        RedirectStandardOutput = true, RedirectStandardError = true,
+        StandardOutputEncoding = Console.OutputEncoding, StandardErrorEncoding = Console.OutputEncoding,
+    };
+    var commandLine = Environment.GetCommandLineArgs();
+    // "dotnet x.dll ...": the first argument is the program and has to be passed on
+    bool viaDotnet = Path.GetFileNameWithoutExtension(Environment.ProcessPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
+    foreach (string a in commandLine.Skip(viaDotnet ? 0 : 1)) start.ArgumentList.Add(a);
+    start.Environment["DR_MOD_DIRS"] = string.Join(";", goodRoots);
+    using var next = new System.Diagnostics.Process { StartInfo = start };
+    next.OutputDataReceived += (_, line) => { if (line.Data != null) Console.WriteLine(line.Data); };
+    next.ErrorDataReceived += (_, line) => { if (line.Data != null) Console.Error.WriteLine(line.Data); };
+    next.Start();
+    next.BeginOutputReadLine();
+    next.BeginErrorReadLine();
+    next.WaitForExit();   // also waits for the last output lines
+    return next.ExitCode;
 }
 
 // ---------------------------------------------------------------- code: patches

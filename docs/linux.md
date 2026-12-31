@@ -71,11 +71,13 @@ modloader/yyc_vm_probe/build.sh      # YYCVmProbe.dll, bytecode-on-YYC experimen
 
 ## CI
 
-`.github/workflows/linux-ci.yml` runs on every push and pull request to `main` (ubuntu-latest).
+`.github/workflows/linux-ci.yml` runs on every push and pull request to `main` (ubuntu-latest). For
+pushes that make a release, `release.yml` runs it first and publishes only when it passes.
 It calls `tools/ci_linux.sh`, which runs the same stages locally:
 
 ```sh
 tools/ci_linux.sh                 # all stages
+tools/ci_linux.sh compiler-tests  # loose-mod compiler build + compiler/tests (.NET 10 SDK)
 tools/ci_linux.sh plugins         # version.dll, YYToolkit and every plugin, clang-cl
 tools/ci_linux.sh plugin-tests    # modhost unit tests (native) + DLL load/export tests under wine
 tools/ci_linux.sh editor-native   # editor/runtime native test executables under wine
@@ -83,7 +85,7 @@ tools/ci_linux.sh editor-node     # editor Node tests against the wine-hosted fi
 tools/ci_linux.sh editor-app      # npm ci, package Runner Studio for Linux, headless launch smoke
 ```
 
-Needs `clang`, `lld`, `llvm`, `wine`, `node`, the YYToolkit submodule and an MSVC sysroot (see
+Needs `clang`, `lld`, `llvm`, `wine`, `node`, the .NET 10 SDK, both submodules (recursive) and an MSVC sysroot (see
 above); CI downloads the sysroot with xwin and caches it. The plugins are Windows-only, so they
 are cross-compiled and load-tested under wine by `tools/ci/dll_smoke.c`, which loads each DLL and
 checks its exports. Any failure, or any skipped Node test other than the Windows-only pipe
