@@ -40,7 +40,9 @@
 #include <append_log.hpp>
 #include <runner_file_io.hpp>
 #include "GmlCache.hpp"
+#include "Redirects.hpp"
 #include <windows.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -58,11 +60,9 @@ namespace
 	namespace rt = modloader::runner;
 
 	// ------------------------------------------------------------------ state
-	constexpr int MAX_MODS = 64;
-
 	struct Redirect
 	{
-		std::string target, substitute;
+		std::string target, substitute, mod;
 		CCode* targetCode = nullptr;
 		CCode* subCode = nullptr;
 		bool resolved = false;
@@ -73,8 +73,9 @@ namespace
 	size_t g_GameRootLen = 0;
 	WCHAR g_ModsDir[MAX_PATH];
 	WCHAR g_Ini[MAX_PATH];
-	WCHAR g_ModNames[MAX_MODS][MAX_PATH];
-	int g_ModCount = 0;
+	std::vector<std::wstring> g_ModNames;   // enabled mod folders, in load order
+	int g_ModCount = 0;                     // g_ModNames.size()
+	const WCHAR* ModName(int i) { return g_ModNames[i].c_str(); }
 	std::vector<Redirect> g_EventRedirects;   // gml_Object_* and other Code_Execute code
 	std::vector<Redirect> g_ScriptRedirects;  // gml_Script_*
 	int g_LogFiles = 1;
@@ -119,7 +120,6 @@ namespace
 		if (r == CSTR_EQUAL) r = CompareStringOrdinal(a, -1, b, -1, FALSE);   // tie-break on case
 		return r - CSTR_EQUAL;
 	}
-	int CmpModName(const void* a, const void* b) { return CmpName((const WCHAR*)a, (const WCHAR*)b); }
 
 	// Reorders the (alphabetically sorted) g_ModNames by mods\load_order.txt: one mod folder
 	// name per line, '#' comments, blank lines ignored, case-insensitive; names that aren't
@@ -127,58 +127,53 @@ namespace
 	// the listed ones. Returns how many mods were placed by the file.
 	int ApplyLoadOrderFile()
 	{
-		static WCHAR sorted[MAX_MODS][MAX_PATH];
-		static char used[MAX_MODS];
+		std::vector<std::wstring> sorted;
+		std::vector<char> used(g_ModCount);
 		WCHAR path[MAX_PATH];
 		_snwprintf(path, MAX_PATH, L"%s\\load_order.txt", g_ModsDir);
 		FILE* f = _wfopen(path, L"rb");
 		if (!f) return 0;
-		memset(used, 0, sizeof used);
-		int n = 0;
 		char line[MAX_PATH * 3];
 		while (fgets(line, sizeof line, f)) {
 			char* hash = strchr(line, '#'); if (hash) *hash = 0;
 			TrimA(line);
-			char* s = line;
-			if ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) s += 3; // BOM
+			const char* s = redirects::SkipBom(line);
 			if (!s[0]) continue;
 			WCHAR w[MAX_PATH];
 			if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, w, MAX_PATH)) continue;
 			int found = -1;
 			for (int i = 0; i < g_ModCount; i++)
-				if (!used[i] && CompareStringOrdinal(w, -1, g_ModNames[i], -1, TRUE) == CSTR_EQUAL) { found = i; break; }
+				if (!used[i] && CompareStringOrdinal(w, -1, ModName(i), -1, TRUE) == CSTR_EQUAL) { found = i; break; }
 			if (found < 0) { Log("load_order.txt: '%s' is not an enabled mod folder, ignored", s); continue; }
 			used[found] = 1;
-			wcscpy(sorted[n++], g_ModNames[found]);
+			sorted.push_back(g_ModNames[found]);
 		}
 		fclose(f);
-		int listed = n;
+		int listed = (int)sorted.size();
 		for (int i = 0; i < g_ModCount; i++)
-			if (!used[i]) wcscpy(sorted[n++], g_ModNames[i]);
-		memcpy(g_ModNames, sorted, sizeof g_ModNames[0] * g_ModCount);
+			if (!used[i]) sorted.push_back(g_ModNames[i]);
+		g_ModNames.swap(sorted);
 		return listed;
 	}
 
 	int LoadRedirects(int mod)
 	{
 		WCHAR path[MAX_PATH];
-		_snwprintf(path, MAX_PATH, L"%s\\%s\\redirects.txt", g_ModsDir, g_ModNames[mod]);
+		_snwprintf(path, MAX_PATH, L"%s\\%s\\redirects.txt", g_ModsDir, ModName(mod));
 		FILE* f = _wfopen(path, L"r");
 		if (!f) return 0;
 		int count = 0;
 		char line[512];
 		while (fgets(line, sizeof line, f)) {
-			char* hash = strchr(line, '#'); if (hash) *hash = 0;
-			char* eq = strchr(line, '='); if (!eq) continue;
-			*eq = 0;
-			char a[256], b[256];
-			snprintf(a, sizeof a, "%s", line); snprintf(b, sizeof b, "%s", eq + 1);
-			TrimA(a); TrimA(b);
-			if (!a[0] || !b[0]) continue;
 			Redirect r;
-			r.target = a;
-			r.substitute = b;
-			(strncmp(a, "gml_Script_", 11) == 0 ? g_ScriptRedirects : g_EventRedirects).push_back(r);
+			if (!redirects::ParseLine(line, r.target, r.substitute)) continue;
+			r.mod = gmlcache::U8(g_ModNames[mod]);
+			auto& list = r.target.rfind("gml_Script_", 0) == 0 ? g_ScriptRedirects : g_EventRedirects;
+			for (const Redirect& o : list)
+				if (o.target == r.target)
+					Log("redirect conflict: %s -> %s (mod %s) takes precedence over -> %s (mod %s)", r.target.c_str(),
+						r.substitute.c_str(), r.mod.c_str(), o.substitute.c_str(), o.mod.c_str());
+			list.push_back(r);
 			count++;
 		}
 		fclose(f);
@@ -200,15 +195,16 @@ namespace
 				!_wcsicmp(fd.cFileName, L"cache") || !_wcsicmp(fd.cFileName, L"config") ||
 				!_wcsicmp(fd.cFileName, L"data"))
 				continue;   // Aurie and ModHost folders, compiler, loose-GML cache, mod storage
-			if (g_ModCount >= MAX_MODS) break;
-			wcsncpy(g_ModNames[g_ModCount++], fd.cFileName, MAX_PATH - 1);
+			g_ModNames.push_back(fd.cFileName);
 		} while (FindNextFileW(h, &fd));
 		FindClose(h);
-		qsort(g_ModNames, g_ModCount, sizeof g_ModNames[0], CmpModName);
+		g_ModCount = (int)g_ModNames.size();
+		std::sort(g_ModNames.begin(), g_ModNames.end(),
+			[](const std::wstring& a, const std::wstring& b) { return CmpName(a.c_str(), b.c_str()) < 0; });
 		int listed = ApplyLoadOrderFile();
 		Log("load order: %d mod(s), %d from load_order.txt, rest alphabetical; later mods win", g_ModCount, listed);
 		for (int i = 0; i < g_ModCount; i++) {
-			char n[MAX_PATH * 3]; W2U(g_ModNames[i], n, sizeof n);
+			char n[MAX_PATH * 3]; W2U(ModName(i), n, sizeof n);
 			Log("mod #%d: %s (%d redirect(s))", i, n, LoadRedirects(i));
 		}
 	}
@@ -229,7 +225,7 @@ namespace
 		const WCHAR* rel = full + g_GameRootLen + 1;
 		if (_wcsnicmp(rel, L"mods\\", 5) == 0) return 0;   // never override the mods folder itself
 		for (int i = g_ModCount - 1; i >= 0; i--) {
-			_snwprintf(cand, MAX_PATH * 2, L"%s\\%s\\%s", g_ModsDir, g_ModNames[i], rel);
+			_snwprintf(cand, MAX_PATH * 2, L"%s\\%s\\%s", g_ModsDir, ModName(i), rel);
 			DWORD a = GetFileAttributesW(cand);
 			if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY))
 				return WideCharToMultiByte(CP_UTF8, 0, cand, -1, out_utf8, out_n, nullptr, nullptr) > 0;
@@ -305,24 +301,32 @@ namespace
 
 	// Collects, per enabled mod in load order: mods\<Mod>\all_chapters (only for chapterN_windows
 	// data.win files) and then mods\<Mod>\<rel_dir>, when they contain loose assets.
-	int CollectGmlDirs(const WCHAR* rel_dir, WCHAR* out, size_t out_n)
+	// The list goes to the compiler in one environment variable, which Windows limits to 32767
+	// characters (well over 100 mods). Folders that don't fit are logged and left out.
+	constexpr size_t MAX_DIRS_CHARS = 32766;
+
+	int CollectGmlDirs(const WCHAR* rel_dir, std::wstring& out)
 	{
 		int count = 0;
 		int is_chapter = _wcsnicmp(rel_dir, L"chapter", 7) == 0;
-		out[0] = 0;
+		out.clear();
 		for (int i = 0; i < g_ModCount; i++) {
 			for (int pass = 0; pass < 2; pass++) {
 				WCHAR dir[MAX_PATH * 2];
 				if (pass == 0) {
 					if (!is_chapter) continue;
-					_snwprintf(dir, MAX_PATH * 2, L"%s\\%s\\all_chapters", g_ModsDir, g_ModNames[i]);
+					_snwprintf(dir, MAX_PATH * 2, L"%s\\%s\\all_chapters", g_ModsDir, ModName(i));
 				} else {
-					_snwprintf(dir, MAX_PATH * 2, L"%s\\%s\\%s", g_ModsDir, g_ModNames[i], rel_dir);
+					_snwprintf(dir, MAX_PATH * 2, L"%s\\%s\\%s", g_ModsDir, ModName(i), rel_dir);
 				}
 				if (!HasLooseAssets(dir)) continue;
-				if (wcslen(out) + wcslen(dir) + 2 >= out_n) break;
-				if (out[0]) wcscat(out, L";");
-				wcscat(out, dir);
+				if (out.size() + wcslen(dir) + 1 > MAX_DIRS_CHARS) {
+					Log("ERROR loose GML: the mod folder list is full (%zu characters); %s is NOT loaded",
+						MAX_DIRS_CHARS, gmlcache::U8(dir).c_str());
+					continue;
+				}
+				if (!out.empty()) out += L';';
+				out += dir;
 				count++;
 			}
 		}
@@ -396,7 +400,8 @@ namespace
 
 	void* CompileLooseGml(const char* path_utf8, unsigned int* out_size)
 	{
-		static WCHAR wpath[MAX_PATH * 2], full[MAX_PATH * 2], rel_dir[MAX_PATH * 2], dirs[8192];
+		static WCHAR wpath[MAX_PATH * 2], full[MAX_PATH * 2], rel_dir[MAX_PATH * 2];
+		std::wstring dirs;
 		if (!g_GmAlloc || !path_utf8 || !MultiByteToWideChar(CP_UTF8, 0, path_utf8, -1, wpath, MAX_PATH * 2)) return nullptr;
 		DWORD n = GetFullPathNameW(wpath, MAX_PATH * 2, full, nullptr);
 		if (!n || n >= MAX_PATH * 2) return nullptr;
@@ -409,11 +414,9 @@ namespace
 		if (rel_len == 0) wcscpy(rel_dir, L".");   // launcher data.win: mods\<Mod>\code
 		else { wcsncpy(rel_dir, full + g_GameRootLen + 1, rel_len); rel_dir[rel_len] = 0; }
 
-		int mods = CollectGmlDirs(rel_dir, dirs, sizeof dirs / sizeof dirs[0]);
+		int mods = CollectGmlDirs(rel_dir, dirs);
 		if (!mods) return nullptr;
-		if (g_LogScripts) { g_ModCode.clear(); BuildModCodeMap(dirs); }
-		static char dirs_u[16384];
-		W2U(dirs, dirs_u, sizeof dirs_u);
+		if (g_LogScripts) { g_ModCode.clear(); BuildModCodeMap(dirs.c_str()); }
 		if (GetFileAttributesW(g_UtmtCli) == INVALID_FILE_ATTRIBUTES || GetFileAttributesW(g_ImportScript) == INVALID_FILE_ATTRIBUTES) {
 			char c[MAX_PATH * 6];
 			W2U(g_UtmtCli, c, sizeof c);
@@ -427,7 +430,7 @@ namespace
 		W2U(rel_dir, rel_u, sizeof rel_u);
 		if (g_GmlCache) {
 			DWORD tc = GetTickCount();
-			ci = { g_GameRoot, g_ModsDir, g_ModulePath, g_UtmtCli, g_ImportScript, full, rel_dir, SplitDirs(dirs) };
+			ci = { g_GameRoot, g_ModsDir, g_ModulePath, g_UtmtCli, g_ImportScript, full, rel_dir, SplitDirs(dirs.c_str()) };
 			std::string manifest, reason;
 			gmlcache::ReadSmallFile(gmlcache::CacheDir(ci) + L"\\manifest.txt", manifest);
 			key = gmlcache::BuildKey(ci, manifest);
@@ -444,7 +447,7 @@ namespace
 			char c[MAX_PATH * 6];
 			const WCHAR* name = wcsrchr(g_UtmtCli, L'\\');
 			W2U(name ? name + 1 : g_UtmtCli, c, sizeof c);
-			Log("loose GML: compiling %s into %s (%s)", dirs_u, path_utf8, c);
+			Log("loose GML: compiling %s into %s (%s)", gmlcache::U8(dirs).c_str(), path_utf8, c);
 		}
 
 		WCHAR pipe_name[128];
@@ -465,7 +468,7 @@ namespace
 		si.dwFlags = STARTF_USESTDHANDLES;
 		si.hStdInput = nul; si.hStdOutput = logf; si.hStdError = logf;
 		PROCESS_INFORMATION pi = {};
-		SetEnvironmentVariableW(L"DR_MOD_DIRS", dirs);
+		SetEnvironmentVariableW(L"DR_MOD_DIRS", dirs.c_str());
 		SetEnvironmentVariableW(L"DR_OUT_PIPE", pipe_name);
 		DWORD t0 = GetTickCount();
 		BOOL started = CreateProcessW(nullptr, cmd, nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
@@ -569,7 +572,7 @@ namespace
 	void WarnMisplacedOgg(int mod, const WCHAR* sub, const char* modU)
 	{
 		WCHAR pat[MAX_PATH * 2];
-		_snwprintf(pat, MAX_PATH * 2, L"%s\\%s\\%s%s*.ogg", g_ModsDir, g_ModNames[mod], sub, sub[0] ? L"\\" : L"");
+		_snwprintf(pat, MAX_PATH * 2, L"%s\\%s\\%s%s*.ogg", g_ModsDir, ModName(mod), sub, sub[0] ? L"\\" : L"");
 		WIN32_FIND_DATAW fd;
 		HANDLE h = FindFirstFileW(pat, &fd);
 		if (h == INVALID_HANDLE_VALUE) return;
@@ -588,12 +591,12 @@ namespace
 		std::unordered_map<std::wstring, std::vector<std::string>> providers;
 		int bad = 0;
 		for (int i = 0; i < g_ModCount; i++) {
-			char modU[MAX_PATH * 3]; W2U(g_ModNames[i], modU, sizeof modU);
+			char modU[MAX_PATH * 3]; W2U(ModName(i), modU, sizeof modU);
 			// Misplaced files: mod root (launcher), all_chapters, chapterN_windows.
 			WarnMisplacedOgg(i, L"", modU);
 			{
 				WCHAR pat[MAX_PATH * 2];
-				_snwprintf(pat, MAX_PATH * 2, L"%s\\%s\\*", g_ModsDir, g_ModNames[i]);
+				_snwprintf(pat, MAX_PATH * 2, L"%s\\%s\\*", g_ModsDir, ModName(i));
 				WIN32_FIND_DATAW fd;
 				HANDLE h = FindFirstFileW(pat, &fd);
 				if (h != INVALID_HANDLE_VALUE) {
@@ -606,7 +609,7 @@ namespace
 				}
 			}
 			WCHAR pat[MAX_PATH * 2];
-			_snwprintf(pat, MAX_PATH * 2, L"%s\\%s\\mus\\*", g_ModsDir, g_ModNames[i]);
+			_snwprintf(pat, MAX_PATH * 2, L"%s\\%s\\mus\\*", g_ModsDir, ModName(i));
 			WIN32_FIND_DATAW fd;
 			HANDLE h = FindFirstFileW(pat, &fd);
 			if (h == INVALID_HANDLE_VALUE) continue;
@@ -620,7 +623,7 @@ namespace
 					continue;
 				}
 				WCHAR cand[MAX_PATH * 2], vanilla[MAX_PATH * 2];
-				_snwprintf(cand, MAX_PATH * 2, L"%s\\%s\\mus\\%s", g_ModsDir, g_ModNames[i], fd.cFileName);
+				_snwprintf(cand, MAX_PATH * 2, L"%s\\%s\\mus\\%s", g_ModsDir, ModName(i), fd.cFileName);
 				_snwprintf(vanilla, MAX_PATH * 2, L"%s\\mus\\%s", g_GameRoot, fd.cFileName);
 				DWORD va = GetFileAttributesW(vanilla);
 				if (va == INVALID_FILE_ATTRIBUTES || (va & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -777,21 +780,25 @@ namespace
 		if (!code) return;
 		if (g_LogScripts && g_Seen.size() < MAX_LOGGED && g_Seen.insert(code).second)
 			LogFirstRun("code", code->m_Name);
-		for (Redirect& r : g_EventRedirects) {
-			if (r.targetCode ? code != r.targetCode : (!code->m_Name || r.target != code->m_Name))
-				continue;
-			r.targetCode = code;
+		// Later mods win; a redirect whose substitute is missing leaves the event to an earlier one.
+		CCode* entry = code;
+		Redirect* active = redirects::Pick(g_EventRedirects, [entry](Redirect& r) {
+			if (r.targetCode ? entry != r.targetCode : (!entry->m_Name || r.target != entry->m_Name))
+				return false;
+			r.targetCode = entry;
+			return true;
+		}, [](Redirect& r) {
 			if (!r.resolved) {
 				r.resolved = true;
 				r.subCode = FindCCodeByName(r.substitute.c_str());
 				Log(r.subCode ? "redirect active: %s -> %s" : "redirect FAILED (substitute not found): %s -> %s",
 					r.target.c_str(), r.substitute.c_str());
 			}
-			if (r.subCode && !event.CalledOriginal()) {
-				CCode* sub = r.subCode;
-				event.Call(self, other, sub, result, argc);
-			}
-			return;
+			return r.subCode != nullptr;
+		});
+		if (active && !event.CalledOriginal()) {
+			CCode* sub = active->subCode;
+			event.Call(self, other, sub, result, argc);
 		}
 	}
 

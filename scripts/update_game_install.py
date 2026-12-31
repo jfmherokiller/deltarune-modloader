@@ -35,11 +35,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 
 REPO = os.environ.get("DR_REPO", "jfmherokiller/deltarune-modloader")
+API_HOST = "api.github.com"
 MARKER = "mods/.modloader-release"
 LOADER_ASSET = "deltarune-modloader-{tag}.zip"
 STUDIO_ASSET = "runner-studio-windows-x64-{tag}.zip"
@@ -73,8 +75,10 @@ def default_game_dir() -> Path:
 def http_get(url: str, accept: str = "application/octet-stream") -> bytes:
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "deltarune-modloader-autoupdate"})
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
+    # The token is for the API only. Release assets redirect to a storage host, and urllib would
+    # forward an ordinary header there.
+    if token and urllib.parse.urlsplit(url).hostname == API_HOST:
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=120) as response:
         return response.read()
 
