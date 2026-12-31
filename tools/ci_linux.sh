@@ -42,6 +42,8 @@ plugins() {
 plugin_tests() {
     step "plugin unit tests (native)"
     modloader/modhost/build.sh test
+    modloader/loosemods/build.sh test
+    python3 -m unittest discover -s scripts/tests -v
     endstep
 
     # YYToolkit fork: callback dispatch vs add/remove race (ROADMAP 21). Host build under ASan/UBSan

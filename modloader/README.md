@@ -71,7 +71,8 @@ DELTARUNE\
   override path, see "Streamed music and sounds" below.
 * **Script redirects** (`redirects.txt`): `target = substitute`, one per line, `#` comments.
   When the game runs `target`, it runs the already-compiled `substitute` instead. Both must
-  exist in the running chapter's data.win. Names are the `code/` dump names.
+  exist in the running chapter's data.win. Names are the `code/` dump names. When several mods
+  redirect the same target, the later mod wins and the log has a `redirect conflict` line.
   - Object events, e.g. `gml_Object_obj_ui_version_Draw_0`, go through YYToolkit's
     `EVENT_OBJECT_CALL`.
   - Scripts, e.g. `gml_Script_down_p`, go through `yyc_interop/include/script_hooks.hpp`.
